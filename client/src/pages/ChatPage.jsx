@@ -121,10 +121,22 @@ dailyForecast: weatherData.daily.time.map((date, index) => ({
   const loadConversations = async () => {
     try {
       const data = await getConversations()
+
       setConversations(data)
-      if (data.length > 0) {
-        setSelectedConversation(data[0])
-      }
+
+      // Preserve the currently selected conversation after refreshing
+      setSelectedConversation((currentSelected) => {
+        if (!currentSelected) {
+          return data[0] || null
+        }
+
+        // Find the selected conversation in the refreshed list
+        return (
+          data.find(
+            (conversation) => conversation.id === currentSelected.id
+          ) || data[0] || null
+        )
+      })
     } catch (error) {
       console.error('Error loading conversations:', error)
     } finally {
@@ -141,10 +153,15 @@ dailyForecast: weatherData.daily.time.map((date, index) => ({
     }
   }
 
-  const handleNewConversation = async () => {
+const handleNewConversation = async () => {
     try {
       const newConversation = await createConversation('New Chat')
-      setConversations([newConversation, ...conversations])
+
+      setConversations((prevConversations) => [
+        newConversation,
+        ...prevConversations
+      ])
+
       setSelectedConversation(newConversation)
       setMessages([])
     } catch (error) {
@@ -153,49 +170,61 @@ dailyForecast: weatherData.daily.time.map((date, index) => ({
   }
 
   const handleSendMessage = async (content) => {
-  if (!selectedConversation || isSubmitting || isAiResponding) return
+    if (!selectedConversation || isSubmitting || isAiResponding) return
 
-  setIsSubmitting(true)
-  setError(null)
+    setIsSubmitting(true)
+    setError(null)
 
-  const userMessage = { role: 'user', content }
-  setMessages([...messages, userMessage])
-  setIsAiResponding(true)
+    const userMessage = { role: 'user', content }
 
-  try {
-    let weatherContext = null
+    // Add the user message using the latest state
+    setMessages((prevMessages) => [...prevMessages, userMessage])
+    setIsAiResponding(true)
 
-    // Fetch live weather only for weather-related questions
-    if (isWeatherQuestion(content)) {
-      weatherContext = await fetchWeatherContext(content)
+    try {
+      let weatherContext = null
+
+      // Fetch live weather only for weather-related questions
+      if (isWeatherQuestion(content)) {
+        weatherContext = await fetchWeatherContext(content)
+      }
+
+      const response = await sendMessage(
+        selectedConversation.id,
+        content,
+        weatherContext
+      )
+
+      // Add the AI response without replacing existing messages
+      setMessages((prevMessages) => [...prevMessages, response])
+
+      // Refresh conversations to get updated titles
+      loadConversations()
+    } catch (error) {
+      console.error('Error sending message:', error)
+
+      setError(
+        error.response?.data?.message ||
+        'Failed to send message. Please try again.'
+      )
+    } finally {
+      setIsAiResponding(false)
+      setIsSubmitting(false)
     }
-
-    const response = await sendMessage(
-      selectedConversation.id,
-      content,
-      weatherContext
-    )
-
-    setMessages([...messages, userMessage, response])
-
-    // Refresh conversations to get updated titles
-    loadConversations()
-  } catch (error) {
-    console.error('Error sending message:', error)
-    setError(error.response?.data?.message || 'Failed to send message. Please try again.')
-
-    // Remove the user message on error
-    setMessages(messages)
-  } finally {
-    setIsAiResponding(false)
-    setIsSubmitting(false)
   }
-}
+
   const handleFeatureSelect = async (feature) => {
     // Create a new conversation for the feature
     try {
-      const newConversation = await createConversation(`${feature.charAt(0).toUpperCase() + feature.slice(1)}`)
-      setConversations([newConversation, ...conversations])
+      const newConversation = await createConversation(
+        `${feature.charAt(0).toUpperCase() + feature.slice(1)}`
+      )
+
+      setConversations((prevConversations) => [
+        newConversation,
+        ...prevConversations
+      ])
+
       setSelectedConversation(newConversation)
       setMessages([])
 
@@ -232,7 +261,9 @@ dailyForecast: weatherData.daily.time.map((date, index) => ({
     try {
       await deleteConversation(conversationId)
       // Remove the deleted conversation from the list
-      setConversations(conversations.filter(conv => conv.id !== conversationId))
+      setConversations((prevConversations) =>
+        prevConversations.filter((conv) => conv.id !== conversationId)
+      )
       // If the deleted conversation was selected, clear it
       if (selectedConversation?.id === conversationId) {
         setSelectedConversation(null)

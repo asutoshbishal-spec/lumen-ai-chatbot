@@ -54,62 +54,70 @@ The application combines secure user authentication, persistent chat history, AI
 - JavaScript Intl API for date and time handling
 
 
+
 ## Project Structure
 
-```
-chatbot-app/
+```text
+lumen-ai-chatbot/
 │
-├── client/                         # React application
+├── client/                              # React frontend
 │   ├── public/
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── Navbar.jsx
-│   │   │   ├── ProtectedRoute.jsx
 │   │   │   ├── ChatSidebar.jsx
 │   │   │   ├── ChatWindow.jsx
-│   │   │   └── MessageInput.jsx
-│   │   │
-│   │   ├── pages/
-│   │   │   ├── Login.jsx
-│   │   │   ├── Signup.jsx
-│   │   │   └── ChatPage.jsx
-│   │   │
-│   │   ├── services/
-│   │   │   ├── supabase.js
-│   │   │   └── chatApi.js
-│   │   │
+│   │   │   ├── LocationSelector.jsx
+│   │   │   ├── MessageInput.jsx
+│   │   │   ├── Navbar.jsx
+│   │   │   ├── ProtectedRoute.jsx
+│   │   │   └── WeatherCard.jsx
 │   │   ├── contexts/
 │   │   │   └── AuthContext.jsx
-│   │   │
+│   │   ├── pages/
+│   │   │   ├── ChatPage.jsx
+│   │   │   ├── ForgotPassword.jsx
+│   │   │   ├── Login.jsx
+│   │   │   ├── ResetPassword.jsx
+│   │   │   └── Signup.jsx
+│   │   ├── services/
+│   │   │   ├── chatApi.js
+│   │   │   ├── locationService.js
+│   │   │   ├── supabase.js
+│   │   │   └── weatherService.js
 │   │   ├── App.jsx
-│   │   ├── main.jsx
-│   │   └── index.css
-│   │
-│   ├── .env.local
+│   │   ├── index.css
+│   │   └── main.jsx
 │   ├── package.json
-│   ├── vite.config.js
-│   └── index.html
+│   ├── package-lock.json
+│   ├── index.html
+│   └── vite.config.js
 │
-├── server/                         # Node.js backend
+├── server/                               # Node.js backend
 │   ├── src/
 │   │   ├── middleware/
 │   │   │   └── requireAuth.js
 │   │   ├── routes/
-│   │   │   ├── conversations.js
-│   │   │   └── chat.js
+│   │   │   ├── chat.js
+│   │   │   └── conversations.js
 │   │   ├── services/
+│   │   │   ├── aiService.js
+│   │   │   ├── locationService.js
 │   │   │   ├── supabase.js
-│   │   │   └── aiService.js
+│   │   │   └── weatherService.js
 │   │   └── index.js
-│   │
-│   ├── .env
+│   ├── .env.example
 │   ├── .gitignore
-│   └── package.json
+│   ├── package.json
+│   └── package-lock.json
 │
-├── database-schema.sql             # SQL schema for Supabase
+├── docs/                                 # Project documentation
+│   └── Lumen_AI_Project_Documentation.pdf
+│
+├── database-schema.sql                   # Supabase database schema
+├── update-conversation-titles.sql         # Conversation title updates
+├── .gitignore
 └── README.md
 ```
-
 
 ## Setup Instructions
 
