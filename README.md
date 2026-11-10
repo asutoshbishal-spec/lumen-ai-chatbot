@@ -1,37 +1,58 @@
-# Multi-User AI Chatbot
 
-A full-stack multi-user AI chatbot application built with React, Vite, Supabase Auth, Supabase PostgreSQL, Node.js, Express, and Groq AI (free tier).
+# Lumen AI — Full-Stack AI Chatbot
+
+Lumen AI is a full-stack, multi-user AI chatbot application built using React, Vite, Node.js, Express, and Supabase. It uses Ollama as its local AI runtime and Granite 4.1:3b as its language model to generate conversational responses.
+
+The application combines secure user authentication, persistent chat history, AI-powered conversations, chat-based weather assistance, and current date and time awareness.
 
 ## Features
 
-- User authentication (signup, login, logout) using Supabase Auth
-- Multi-user support with secure conversation isolation
-- Real-time chat interface with sidebar for conversation management
-- Message history storage in Supabase PostgreSQL
-- AI-powered responses using Groq AI (Llama 3 - FREE)
-- Row-Level Security (RLS) to ensure users can only access their own data
-- Responsive design with modern UI
-- Demo mode for testing without authentication
+- **User Authentication:** Sign up, login, and logout using Supabase Auth.
+- **Multi-User Support:** Individual users can access their own conversations and messages.
+- **Conversation Management:** Create, view, and delete conversations with persistent message history.
+- **AI-Powered Responses:** Uses the Granite 4.1:3b model through the locally running Ollama runtime.
+- **Professional Chat Interface:** Supports Markdown rendering, code syntax highlighting, and copy functionality.
+- **Weather Integration:** Retrieves current weather conditions and forecast information through Open-Meteo.
+- **Automatic Location Detection:** Uses browser geolocation for weather questions, with city search as an alternative.
+- **Date and Time Awareness:** Provides current date, weekday, and time using the Asia/Kolkata timezone.
+- **Database Security:** Uses Supabase Row Level Security (RLS) and backend conversation ownership checks.
 
 ## Tech Stack
 
 ### Frontend
-- React 18
+- React
 - Vite
 - React Router
-- Supabase JS Client
+- Supabase JavaScript Client
 - Axios
+- React Markdown
+- Remark GFM
+- Prism Syntax Highlighting
 
 ### Backend
 - Node.js
-- Express
-- Supabase JS Client
-- OpenAI SDK (configured for Groq API - FREE)
+- Express.js
+- Supabase JavaScript Client
+- Ollama HTTP API
+- Node.js Fetch API
 - CORS
 
-### Database
+### AI Runtime
+- Ollama
+- Granite 4.1:3b
+- Model identifier: `granite4.1:3b`
+
+### Database and Authentication
 - Supabase PostgreSQL
-- Row-Level Security (RLS)
+- Supabase Auth
+- Row Level Security (RLS)
+
+### External Integrations
+- Open-Meteo Weather API
+- Open-Meteo Geocoding API
+- Browser Geolocation API
+- JavaScript Intl API for date and time handling
+
 
 ## Project Structure
 
@@ -89,106 +110,125 @@ chatbot-app/
 └── README.md
 ```
 
+
 ## Setup Instructions
 
 ### Prerequisites
 
 - Node.js (v18 or higher)
-- npm or yarn
-- Supabase account
-- Groq API key (FREE - get it at https://console.groq.com/keys)
+- npm
+- Git
+- A Supabase account and project
+- Ollama installed on your machine
 
 ### 1. Create Supabase Project
 
-1. Go to [supabase.com](https://supabase.com) and create a new project
-2. Wait for the project to be set up
-3. Go to the SQL Editor in your Supabase dashboard
-4. Copy and run the SQL from `database-schema.sql` to create the required tables and security policies
+1. Visit https://supabase.com and create a project.
+2. Wait for the project setup to complete.
+3. Open the SQL Editor in your Supabase dashboard.
+4. Execute the SQL statements from `database-schema.sql`.
+5. Confirm that the required tables and security policies are created.
 
-### 2. Get Supabase Credentials
+### 2. Configure Supabase Credentials
 
-1. In your Supabase project, go to Settings → API
-2. Copy the following:
-   - Project URL
-   - anon/public key
-   - service_role key (for backend)
+In your Supabase project, obtain:
 
-### 3. Get Groq API Key (FREE)
+- Project URL
+- Publishable key for the frontend
+- Service role key for the backend
 
-1. Go to [console.groq.com](https://console.groq.com/keys)
-2. Create a free account
-3. Generate an API key (it's completely free!)
-4. Copy the API key
+Keep the service role key private. Never expose it in frontend code.
+
+### 3. Set Up Ollama and Granite 4.1:3b
+
+1. Install Ollama from https://ollama.com.
+2. Ensure the Ollama service is running.
+3. Download the Granite model:
+
+```bash
+ollama pull granite4.1:3b
+```
 
 ### 4. Backend Setup
 
 1. Navigate to the server directory:
+
 ```bash
 cd server
 ```
 
 2. Install dependencies:
+
 ```bash
 npm install
 ```
 
-3. Create a `.env` file in the server directory:
+3. Create a `.env` file inside the server directory:
+
 ```env
 PORT=3001
 SUPABASE_URL=your_supabase_project_url
 SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-GROQ_API_KEY=your_groq_api_key
-GROQ_BASE_URL=https://api.groq.com/openai/v1
-GROQ_MODEL=llama-3.3-70b-versatile
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=granite4.1:3b
 ```
 
-4. Start the server:
+4. Start the backend:
+
 ```bash
 npm run dev
 ```
 
-The server will run on `http://localhost:3001`
+The backend runs at `http://localhost:3001`.
 
 ### 5. Frontend Setup
 
+Open a separate terminal from the project root.
+
 1. Navigate to the client directory:
+
 ```bash
 cd client
 ```
 
 2. Install dependencies:
+
 ```bash
 npm install
 ```
 
-3. Create a `.env.local` file in the client directory:
+3. Create a `.env.local` file inside the client directory:
+
 ```env
 VITE_SUPABASE_URL=your_supabase_project_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+VITE_SUPABASE_PUBLISHABLE_KEY=your_supabase_publishable_key
 VITE_API_URL=http://localhost:3001
 ```
 
-4. Start the development server:
+4. Start the frontend:
+
 ```bash
 npm run dev
 ```
 
-The frontend will run on `http://localhost:5173`
+The frontend normally runs at `http://localhost:5173`.
 
-### 6. Enable Email Auth in Supabase
+### 6. Enable Email Authentication in Supabase
 
-1. In your Supabase project, go to Authentication → Providers
-2. Enable Email provider
-3. Disable "Confirm email" (optional, for development)
+1. Open Authentication in your Supabase dashboard.
+2. Navigate to the Email provider settings.
+3. Ensure the Email provider is enabled.
+4. Configure email confirmation according to your application requirements.
 
 ## Usage
 
-1. Open `http://localhost:5173` in your browser
-2. Click "Sign up" to create a new account
-3. After signup, you'll be redirected to the chat page
-4. Click "+ New Chat" to start a conversation
-5. Type your message and click "Send"
-6. The AI will respond using OpenAI GPT-3.5-turbo
+1. Open `http://localhost:5173` in your browser.
+2. Select Sign Up to create an account.
+3. Log in to access the chatbot.
+4. Select New Chat to start a conversation.
+5. Enter a message and send it.
+6. Lumen AI generates responses using Granite 4.1:3b through Ollama.
+7. Ask weather-related questions directly through the normal chat interface.
 
 ## Security Features
 
@@ -248,24 +288,45 @@ cd client
 npm run build
 ```
 
+
 ## Troubleshooting
 
 ### CORS Errors
+
 If you encounter CORS errors, ensure your backend CORS configuration allows requests from your frontend URL.
 
-### Auth Errors
-- Verify your Supabase credentials are correct
-- Check that email auth is enabled in Supabase
-- Ensure the service role key is used in the backend
+### Authentication Errors
+
+- Verify your Supabase credentials are correct.
+- Check that Email Authentication is enabled in Supabase.
+- Ensure the backend uses the correct Supabase service role key.
+- Verify that authentication tokens are being handled correctly.
 
 ### Database Errors
-- Ensure you've run the SQL schema in Supabase
-- Check that RLS policies are correctly configured
-- Verify the user has proper permissions
 
-### OpenAI API Errors
-- Ensure your OpenAI API key is valid
-- Check that you have sufficient credits in your OpenAI account
+- Ensure you've executed `database-schema.sql` in Supabase.
+- Check that Row Level Security (RLS) policies are correctly configured.
+- Verify conversation ownership and user permissions.
+
+### Ollama / AI Response Errors
+
+- Ensure Ollama is installed and running.
+- Verify that Ollama is available at `http://localhost:11434`.
+- Confirm that Granite 4.1:3b is installed:
+
+```bash
+ollama list
+```
+
+- If the model is missing, download it:
+
+```bash
+ollama pull granite4.1:3b
+```
+
+- Verify `OLLAMA_BASE_URL` and `OLLAMA_MODEL` in the backend `.env` file.
+- Restart the backend after changing environment variables.
+- Check the backend terminal for Ollama connection or model errors.
 
 ## Future Enhancements
 
