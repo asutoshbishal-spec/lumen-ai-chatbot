@@ -23,7 +23,11 @@ const getCurrentDateTime = () => {
   }).format(new Date())
 }
 
-export const generateAIResponse = async (messages, weatherContext = null) => {
+export const generateAIResponse = async (
+  messages,
+  weatherContext = null,
+  signal
+) => {
   try {
     const currentDateTime = getCurrentDateTime()
 
@@ -92,6 +96,7 @@ WEATHER INFORMATION:
 
     const response = await fetch(`${ollamaBaseUrl}/api/chat`, {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
       },
@@ -124,6 +129,11 @@ WEATHER INFORMATION:
 
     return answer.trim()
   } catch (error) {
+    // Preserve cancellation instead of converting it into a regular error
+    if (signal?.aborted || error.name === 'AbortError') {
+      throw error
+    }
+
     console.error('Ollama API error:', error.message)
     throw new Error(`Failed to generate AI response: ${error.message}`)
   }

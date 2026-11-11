@@ -33,6 +33,7 @@ const ChatPage = () => {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const chatWindowRef = useRef(null)
   const weatherLocationRef = useRef(null)
+  const abortControllerRef = useRef(null)
 
     const fetchWeatherContext = async (message) => {
     try {
@@ -169,52 +170,83 @@ const handleNewConversation = async () => {
     }
   }
 
+  const handleStopGeneration = () => {
+    const controller = abortControllerRef.current
+
+    if (!controller) return
+
+    controller.abort()
+    abortControllerRef.current = null
+
+    setIsAiResponding(false)
+    setIsSubmitting(false)
+  }
+
+  
   const handleSendMessage = async (content) => {
     if (!selectedConversation || isSubmitting || isAiResponding) return
+
+    const controller = new AbortController()
+    abortControllerRef.current = controller
 
     setIsSubmitting(true)
     setError(null)
 
     const userMessage = { role: 'user', content }
-
-    // Add the user message using the latest state
     setMessages((prevMessages) => [...prevMessages, userMessage])
     setIsAiResponding(true)
 
     try {
       let weatherContext = null
 
-      // Fetch live weather only for weather-related questions
       if (isWeatherQuestion(content)) {
         weatherContext = await fetchWeatherContext(content)
       }
 
+      // Do not send the request if generation was stopped during weather lookup
+      if (controller.signal.aborted) return
+
       const response = await sendMessage(
         selectedConversation.id,
         content,
-        weatherContext
+        weatherContext,
+        controller.signal
       )
 
-      // Add the AI response without replacing existing messages
       setMessages((prevMessages) => [...prevMessages, response])
 
-      // Refresh conversations to get updated titles
       loadConversations()
     } catch (error) {
-      console.error('Error sending message:', error)
+      if (
+        controller.signal.aborted ||
+        error.code === 'ERR_CANCELED' ||
+        error.name === 'CanceledError'
+      ) {
+        console.log('AI generation stopped by user.')
+      } else {
+        console.error('Error sending message:', error)
 
-      setError(
-        error.response?.data?.message ||
-        'Failed to send message. Please try again.'
-      )
+        setError(
+          error.response?.data?.message ||
+          'Failed to send message. Please try again.'
+        )
+      }
     } finally {
-      setIsAiResponding(false)
-      setIsSubmitting(false)
+      // Do not reset state belonging to a newer request
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+        setIsAiResponding(false)
+        setIsSubmitting(false)
+      }
     }
   }
 
+  
   const handleFeatureSelect = async (feature) => {
-    // Create a new conversation for the feature
+    if (isSubmitting || isAiResponding) return
+
+    let controller = null
+
     try {
       const newConversation = await createConversation(
         `${feature.charAt(0).toUpperCase() + feature.slice(1)}`
@@ -230,6 +262,7 @@ const handleNewConversation = async () => {
 
       // Send a prompt based on the selected feature
       let prompt = ''
+
       switch (feature) {
         case 'reasoning':
           prompt = 'I need help with reasoning and logical analysis. Can you help me think through a problem?'
@@ -246,14 +279,44 @@ const handleNewConversation = async () => {
 
       const userMessage = { role: 'user', content: prompt }
       setMessages([userMessage])
+
+      // Create a cancellation controller
+      controller = new AbortController()
+      abortControllerRef.current = controller
+
+      setIsSubmitting(true)
       setIsAiResponding(true)
 
-      const response = await sendMessage(newConversation.id, prompt)
-      setMessages([userMessage, response])
+      const response = await sendMessage(
+        newConversation.id,
+        prompt,
+        null,
+        controller.signal
+      )
+
+      if (controller.signal.aborted) return
+
+      setMessages((prevMessages) => [...prevMessages, response])
+
       loadConversations()
-      setIsAiResponding(false)
+      
     } catch (error) {
-      console.error('Error handling feature selection:', error)
+      if (
+        controller?.signal.aborted ||
+        error.code === 'ERR_CANCELED' ||
+        error.name === 'CanceledError' ||
+        error.name === 'AbortError'
+      ) {
+        console.log('Feature generation stopped by user.')
+      } else {
+        console.error('Error handling feature selection:', error)
+      }
+    } finally {
+      if (controller && abortControllerRef.current === controller) {
+        abortControllerRef.current = null
+        setIsAiResponding(false)
+        setIsSubmitting(false)
+      }
     }
   }
 
@@ -422,6 +485,7 @@ const handleNewConversation = async () => {
         <MessageInput
           onSendMessage={handleSendMessage}
           isAiResponding={isAiResponding}
+          onStopGeneration={handleStopGeneration}
         />
       </div>
       {isMobileSidebarOpen && (

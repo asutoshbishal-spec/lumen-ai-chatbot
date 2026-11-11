@@ -32,16 +32,21 @@ export const getMessages = async (conversationId) => {
   const response = await api.get(`/api/conversations/${conversationId}/messages`)
   return response.data
 }
+
 export const sendMessage = async (
   conversationId,
   content,
-  weatherContext = null
+  weatherContext = null,
+  signal
 ) => {
   const response = await api.post(
     `/api/conversations/${conversationId}/messages`,
     {
       content,
       weatherContext,
+    },
+    {
+      signal,
     }
   )
 

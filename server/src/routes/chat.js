@@ -1,3 +1,4 @@
+
 import express from 'express'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { supabase } from '../services/supabase.js'
@@ -7,6 +8,18 @@ const router = express.Router()
 
 // Send a message and get AI response
 router.post('/:conversationId/messages', requireAuth, async (req, res) => {
+  const controller = new AbortController()
+
+  // Detect when the client disconnects or cancels the request
+  const abortGeneration = () => {
+    if (!res.writableEnded) {
+      controller.abort()
+    }
+  }
+
+  req.on('aborted', abortGeneration)
+  res.on('close', abortGeneration)
+
   try {
     const { conversationId } = req.params
     const { content, weatherContext } = req.body
@@ -38,12 +51,12 @@ router.post('/:conversationId/messages', requireAuth, async (req, res) => {
 
     if (userError) throw userError
 
-    // Update conversation title if it's still "New Chat" using the first message
+    // Update conversation title if it's still "New Chat"
     if (conversation.title === 'New Chat') {
-      const truncatedTitle = content.length > 50 
-        ? content.substring(0, 50) + '...' 
+      const truncatedTitle = content.length > 50
+        ? content.substring(0, 50) + '...'
         : content
-      
+
       await supabase
         .from('conversations')
         .update({ title: truncatedTitle })
@@ -57,8 +70,15 @@ router.post('/:conversationId/messages', requireAuth, async (req, res) => {
       .eq('conversation_id', conversationId)
       .order('created_at', { ascending: true })
 
-    // Generate AI response
-    const aiResponse = await generateAIResponse(history || [], weatherContext || null)
+    // Generate AI response with cancellation support
+    const aiResponse = await generateAIResponse(
+      history || [],
+      weatherContext || null,
+      controller.signal
+    )
+
+    // Do not save an AI response after cancellation
+    if (controller.signal.aborted || res.destroyed) return
 
     // Save AI response
     const { data: assistantMessage, error: assistantError } = await supabase
@@ -75,9 +95,21 @@ router.post('/:conversationId/messages', requireAuth, async (req, res) => {
 
     if (assistantError) throw assistantError
 
-    res.status(201).json(assistantMessage)
+    if (!controller.signal.aborted && !res.destroyed) {
+      res.status(201).json(assistantMessage)
+    }
   } catch (error) {
-    res.status(500).json({ error: error.message })
+    // Handle cancellation separately from regular errors
+    if (controller.signal.aborted || error.name === 'AbortError') {
+      console.log('AI generation cancelled by user.')
+      return
+    }
+
+    console.error('Chat route error:', error)
+
+    if (!res.headersSent && !res.destroyed) {
+      res.status(500).json({ error: error.message })
+    }
   }
 })
 
