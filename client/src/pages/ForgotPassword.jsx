@@ -37,14 +37,24 @@ const ForgotPassword = () => {
 
         <p>Enter your registered email address to reset your password.</p>
 
-        {message && <div className="success">{message}</div>}
-        {error && <div className="error">{error}</div>}
+        {message && (
+          <div className="success" role="status">
+            {message}
+          </div>
+        )}
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label>Email:</label>
+            <label htmlFor="forgot-email">Email:</label>
             <input
+              id="forgot-email"
               type="email"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required

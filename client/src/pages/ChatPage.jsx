@@ -5,7 +5,6 @@ import MessageInput from '../components/MessageInput'
 import { getConversations, createConversation, getMessages, sendMessage, updateConversationTitles, deleteConversation } from '../services/chatApi'
 import { useAuth } from '../contexts/AuthContext'
 import { getCurrentLocation, searchCity } from '../services/locationService'
-import { getWeather, getWeatherDescription } from '../services/weatherService'
 
 
 const isWeatherQuestion = (message) => {
@@ -30,12 +29,15 @@ const ChatPage = () => {
   const [sidebarWidth, setSidebarWidth] = useState(280)
   const [isResizing, setIsResizing] = useState(false)
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false)
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => window.innerWidth <= 768
+  )
   const [isSubmitting, setIsSubmitting] = useState(false)
   const chatWindowRef = useRef(null)
   const weatherLocationRef = useRef(null)
   const abortControllerRef = useRef(null)
 
-    const fetchWeatherContext = async (message) => {
+    const fetchWeatherLocation = async (message) => {
     try {
       const city = extractCity(message)
       let location
@@ -53,46 +55,22 @@ const ChatPage = () => {
         }
       }
 
+      if (!location) return null
+
       // Save the location for future weather questions
       weatherLocationRef.current = location
 
-      // Fetch live weather information
-      const weatherData = await getWeather(
-        location.latitude,
-        location.longitude
-      )
-
-      // Prepare weather information for the AI
+      // Send only validated location data; the backend fetches weather itself.
       return {
-        city: location.name,
+        name: location.name,
         country: location.country || '',
-        timezone: weatherData.timezone,
-        currentTemp: weatherData.current.temperature_2m,
-        feelsLike: weatherData.current.apparent_temperature,
-        humidity: weatherData.current.relative_humidity_2m,
-        windSpeed: weatherData.current.wind_speed_10m,
-        description: getWeatherDescription(
-          weatherData.current.weather_code
-        ),
-      
-       highTemp: weatherData.daily.temperature_2m_max[0],
-lowTemp: weatherData.daily.temperature_2m_min[0],
-precipitation: weatherData.daily.precipitation_probability_max[0],
-
-dailyForecast: weatherData.daily.time.map((date, index) => ({
-  date,
-  description: getWeatherDescription(
-    weatherData.daily.weather_code[index]
-  ),
-  highTemp: weatherData.daily.temperature_2m_max[index],
-  lowTemp: weatherData.daily.temperature_2m_min[index],
-  precipitation:
-    weatherData.daily.precipitation_probability_max[index],
-   })),
+        admin1: location.admin1 || '',
+        latitude: location.latitude,
+        longitude: location.longitude,
+        source: location.source,
       }
-
     } catch (error) {
-      console.error('Weather fetch error:', error.message)
+      console.error('Weather location lookup error:', error.message)
       return null
     }
   }
@@ -197,19 +175,19 @@ const handleNewConversation = async () => {
     setIsAiResponding(true)
 
     try {
-      let weatherContext = null
+      let weatherLocation = null
 
       if (isWeatherQuestion(content)) {
-        weatherContext = await fetchWeatherContext(content)
+        weatherLocation = await fetchWeatherLocation(content)
       }
 
-      // Do not send the request if generation was stopped during weather lookup
+      // Do not send the request if generation was stopped during location lookup
       if (controller.signal.aborted) return
 
       const response = await sendMessage(
         selectedConversation.id,
         content,
-        weatherContext,
+        weatherLocation,
         controller.signal
       )
 
@@ -226,10 +204,14 @@ const handleNewConversation = async () => {
       } else {
         console.error('Error sending message:', error)
 
-        setError(
-          error.response?.data?.message ||
-          'Failed to send message. Please try again.'
-        )
+        const errorMessage =
+          error.code === 'ECONNABORTED'
+            ? 'The request timed out. Check that the backend and Ollama are running, then try again.'
+            : error.response?.data?.error ||
+              error.response?.data?.message ||
+              'Failed to send message. Please try again.'
+
+        setError(errorMessage)
       }
     } finally {
       // Do not reset state belonging to a newer request
@@ -248,8 +230,16 @@ const handleNewConversation = async () => {
     let controller = null
 
     try {
+      const mode =
+  feature === 'reasoning'
+    ? 'reasoning'
+    : feature === 'deep-research'
+      ? 'deep-research'
+      : 'chat'
+
       const newConversation = await createConversation(
-        `${feature.charAt(0).toUpperCase() + feature.slice(1)}`
+        `${feature.charAt(0).toUpperCase() + feature.slice(1)}`,
+        mode
       )
 
       setConversations((prevConversations) => [
@@ -265,14 +255,44 @@ const handleNewConversation = async () => {
 
       switch (feature) {
         case 'reasoning':
-          prompt = 'I need help with reasoning and logical analysis. Can you help me think through a problem?'
-          break
-        case 'create-image':
-          prompt = 'I want to create an image. Please help me describe what I want to create.'
+  prompt = `I want to work through a problem using structured reasoning.
+Please help me by following this approach:
+1. Identify the key facts and constraints.
+2. Identify assumptions and missing information.
+3. Break the problem into clear, manageable steps.
+4. Compare possible approaches when relevant.
+5. Check the conclusion for logical gaps or contradictions.
+6. Present a clear conclusion with the important reasoning steps.
+
+Important reasoning rules:
+- Do not invent constraints, facts, or assumptions that the user has not provided.
+- If an unstated assumption changes the answer, explain the possible outcomes or ask a focused clarifying question.
+- Identify all task dependencies before calculating project completion time.
+- Treat only explicitly stated dependencies as dependency relationships. Never assume one project depends on another merely because of its order in the question.
+- Represent independent projects as separate parallel branches when they can start simultaneously.
+- The critical path is the longest dependency path from project completion. Never include an independent project in the critical path unless an actual dependency connects it.
+- Determine which tasks can run simultaneously and which tasks must wait.
+- For scheduling problems, calculate the earliest start (ES) and earliest finish (EF) of every task.
+- Use EF = ES + task duration.
+- For dependent tasks, use ES = the maximum EF of all predecessor tasks.
+- Calculate the overall completion time as the maximum EF across all tasks.
+- Never omit the duration of a dependent task when calculating total completion time.
+- Identify the critical path as the longest dependency path.
+- Check all intermediate calculations against the final answer.
+- Clearly distinguish facts, assumptions, calculations, and conclusions.
+- Before solving a scheduling problem, list the exact predecessor dependencies explicitly stated in the question.
+- Never change an independent task into a dependent task or invent a prerequisite.
+- When describing parallel execution, compare actual start and finish times. Two projects can run in parallel only when their execution intervals overlap.
+- Cross-check the facts, dependency list, project schedule, parallel execution explanation, and final conclusion. They must all agree without contradictions.
+- If information is insufficient, explain what is missing rather than guessing.
+
+If you need more information, ask focused questions instead of guessing.
+
+Do not claim certainty when the available information is insufficient.`
           break
         case 'deep-research':
-          prompt = 'I need deep research on a topic. What would you like me to research?'
-          break
+          // Wait for the user to enter an actual research question.
+       return
         default:
           prompt = `I want to use the ${feature} feature.`
       }
@@ -310,6 +330,10 @@ const handleNewConversation = async () => {
         console.log('Feature generation stopped by user.')
       } else {
         console.error('Error handling feature selection:', error)
+        setError(
+          error.response?.data?.error ||
+          'Failed to start the selected feature. Please try again.'
+        )
       }
     } finally {
       if (controller && abortControllerRef.current === controller) {
@@ -375,6 +399,43 @@ const handleNewConversation = async () => {
     localStorage.setItem('sidebarWidth', JSON.stringify(sidebarWidth))
   }
 
+  const resizeSidebarBy = (delta) => {
+    setSidebarWidth((currentWidth) => {
+      const nextWidth = Math.min(420, Math.max(240, currentWidth + delta))
+      localStorage.setItem('sidebarWidth', JSON.stringify(nextWidth))
+      return nextWidth
+    })
+  }
+
+  const handleSidebarResizeKeyDown = (event) => {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      resizeSidebarBy(-16)
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      resizeSidebarBy(16)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      setSidebarWidth(240)
+      localStorage.setItem('sidebarWidth', '240')
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      setSidebarWidth(420)
+      localStorage.setItem('sidebarWidth', '420')
+    }
+  }
+
+  useEffect(() => {
+    const updateMobileViewport = () => {
+      setIsMobileViewport(window.innerWidth <= 768)
+    }
+
+    updateMobileViewport()
+    window.addEventListener('resize', updateMobileViewport)
+
+    return () => window.removeEventListener('resize', updateMobileViewport)
+  }, [])
+
   useEffect(() => {
     if (isResizing) {
       document.addEventListener('mousemove', handleResize)
@@ -386,15 +447,23 @@ const handleNewConversation = async () => {
     }
   }, [isResizing, sidebarWidth])
 
-  // Lock body scroll when mobile sidebar is open
+  // Lock body scroll and support Escape when mobile sidebar is open
   useEffect(() => {
-    if (isMobileSidebarOpen) {
-      document.body.style.overflow = 'hidden'
-    } else {
-      document.body.style.overflow = ''
+    if (!isMobileSidebarOpen) return undefined
+
+    document.body.style.overflow = 'hidden'
+
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') {
+        closeMobileSidebar()
+      }
     }
+
+    document.addEventListener('keydown', handleEscape)
+
     return () => {
       document.body.style.overflow = ''
+      document.removeEventListener('keydown', handleEscape)
     }
   }, [isMobileSidebarOpen])
 
@@ -431,14 +500,16 @@ const handleNewConversation = async () => {
         onDeleteConversation={handleDeleteConversation}
         user={user}
         isCollapsed={isSidebarCollapsed}
+        isMobileOpen={isMobileSidebarOpen}
         width={sidebarWidth}
         onResizeStart={handleResizeStart}
+        onResizeKeyDown={handleSidebarResizeKeyDown}
         isResizing={isResizing}
       />
       <div className="chat-main">
         <div className="chat-header">
           <button
-            onClick={window.innerWidth <= 768 ? toggleMobileSidebar : toggleSidebar}
+            onClick={isMobileViewport ? toggleMobileSidebar : toggleSidebar}
             className="sidebar-toggle-btn"
             aria-label="Toggle sidebar"
           >
@@ -477,9 +548,16 @@ const handleNewConversation = async () => {
           chatWindowRef={chatWindowRef}
         />
         {error && (
-          <div className="error-message">
-            {error}
-            <button onClick={() => setError(null)} className="error-close-btn">✕</button>
+          <div className="error-message" role="alert" aria-live="assertive">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="error-close-btn"
+              aria-label="Dismiss error"
+            >
+              ✕
+            </button>
           </div>
         )}
         <MessageInput
@@ -489,9 +567,11 @@ const handleNewConversation = async () => {
         />
       </div>
       {isMobileSidebarOpen && (
-        <div 
+        <button
+          type="button"
           className="mobile-backdrop"
           onClick={closeMobileSidebar}
+          aria-label="Close sidebar"
         />
       )}
     </div>

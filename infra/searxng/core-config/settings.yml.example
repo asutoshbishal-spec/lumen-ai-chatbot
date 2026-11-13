@@ -1,0 +1,12 @@
+# Copy this file to settings.yml before starting SearXNG.
+# The local settings.yml is git-ignored because deployments may add secrets.
+
+use_default_settings: true
+
+search:
+  formats:
+    - html
+    - json
+
+server:
+  image_proxy: true

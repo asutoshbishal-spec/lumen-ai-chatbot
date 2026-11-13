@@ -1,6 +1,11 @@
 import express from 'express'
 import { requireAuth } from '../middleware/requireAuth.js'
 import { supabase } from '../services/supabase.js'
+import { sendRouteError } from '../utils/routeError.js'
+import {
+  validateConversationBody,
+  validateUuidParam,
+} from '../utils/validation.js'
 
 const router = express.Router()
 
@@ -17,21 +22,22 @@ router.get('/', requireAuth, async (req, res) => {
 
     res.json(data)
   } catch (error) {
-    res.status(500).json({ error: error.message })
+    sendRouteError(res, error)
   }
 })
 
 // Create a new conversation
 router.post('/', requireAuth, async (req, res) => {
   try {
-    const { title } = req.body
+    const { title, mode } = validateConversationBody(req.body)
 
     const { data, error } = await supabase
       .from('conversations')
       .insert([
         {
           user_id: req.user.id,
-          title: title || 'New Chat',
+          title,
+          mode,
         },
       ])
       .select()
@@ -41,14 +47,17 @@ router.post('/', requireAuth, async (req, res) => {
 
     res.status(201).json(data)
   } catch (error) {
-    res.status(500).json({ error: error.message })
+    sendRouteError(res, error)
   }
 })
 
 // Get messages for a specific conversation
 router.get('/:conversationId/messages', requireAuth, async (req, res) => {
   try {
-    const { conversationId } = req.params
+    const conversationId = validateUuidParam(
+      req.params.conversationId,
+      'conversationId'
+    )
 
     // Verify the conversation belongs to the user
     const { data: conversation, error: convError } = await supabase
@@ -72,7 +81,7 @@ router.get('/:conversationId/messages', requireAuth, async (req, res) => {
 
     res.json(data)
   } catch (error) {
-    res.status(500).json({ error: error.message })
+    sendRouteError(res, error)
   }
 })
 
@@ -122,14 +131,17 @@ router.post('/update-titles', requireAuth, async (req, res) => {
 
     res.json({ message: `Updated ${updatedCount} conversation titles` })
   } catch (error) {
-    res.status(500).json({ error: error.message })
+    sendRouteError(res, error)
   }
 })
 
 // Delete a conversation
 router.delete('/:conversationId', requireAuth, async (req, res) => {
   try {
-    const { conversationId } = req.params
+    const conversationId = validateUuidParam(
+      req.params.conversationId,
+      'conversationId'
+    )
 
     // Verify the conversation belongs to the user
     const { data: conversation, error: convError } = await supabase
@@ -153,7 +165,7 @@ router.delete('/:conversationId', requireAuth, async (req, res) => {
 
     res.json({ message: 'Conversation deleted successfully' })
   } catch (error) {
-    res.status(500).json({ error: error.message })
+    sendRouteError(res, error)
   }
 })
 

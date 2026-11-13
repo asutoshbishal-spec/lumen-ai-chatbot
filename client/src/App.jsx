@@ -1,19 +1,19 @@
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom'
-import { AuthProvider, useAuth } from './contexts/AuthContext.jsx'
-import { useEffect } from 'react'
+import { AuthProvider } from './contexts/AuthContext.jsx'
+import { lazy, Suspense, useEffect } from 'react'
 import ProtectedRoute from './components/ProtectedRoute.jsx'
-import Login from './pages/Login.jsx'
-import Signup from './pages/Signup.jsx'
-import ChatPage from './pages/ChatPage.jsx'
-import ForgotPassword from './pages/ForgotPassword.jsx'
-import ResetPassword from './pages/ResetPassword.jsx'
 import { supabase } from './services/supabase.js'
 import './index.css'
+
+const Login = lazy(() => import('./pages/Login.jsx'))
+const Signup = lazy(() => import('./pages/Signup.jsx'))
+const ChatPage = lazy(() => import('./pages/ChatPage.jsx'))
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword.jsx'))
+const ResetPassword = lazy(() => import('./pages/ResetPassword.jsx'))
 
 // Component to handle password reset callback
 const AuthCallback = () => {
   const location = useLocation()
-  const { user } = useAuth()
 
   useEffect(() => {
     const handleCallback = async () => {
@@ -24,7 +24,7 @@ const AuthCallback = () => {
 
       if (accessToken && type === 'recovery') {
         // Exchange the tokens for a session
-        const { data, error } = await supabase.auth.setSession({
+        const { error } = await supabase.auth.setSession({
           access_token: accessToken,
           refresh_token: refreshToken,
         })
@@ -50,7 +50,8 @@ function App() {
     <AuthProvider>
       <Router>
         <div className="app">
-          <Routes>
+          <Suspense fallback={<div className="loading">Loading...</div>}>
+            <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/signup" element={<Signup />} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -65,7 +66,8 @@ function App() {
               }
             />
             <Route path="/" element={<Navigate to="/chat" replace />} />
-          </Routes>
+            </Routes>
+          </Suspense>
         </div>
       </Router>
     </AuthProvider>

@@ -29,12 +29,13 @@ const ChatSidebar = ({
   conversations = [],
   selectedConversation,
   onSelectConversation,
-  onNewConversation,
   onDeleteConversation,
   user,
   isCollapsed = false,
+  isMobileOpen = false,
   width = 280,
   onResizeStart,
+  onResizeKeyDown,
   isResizing = false,
 }) => {
   const [searchTerm, setSearchTerm] = useState('')
@@ -66,13 +67,6 @@ const ChatSidebar = ({
   const hasConversations = conversations.length > 0
   const hasSearchResults = groupedConversations.length > 0
 
-  const getGreeting = () => {
-    const hour = new Date().getHours()
-    if (hour < 12) return 'Good Morning'
-    if (hour < 18) return 'Good Afternoon'
-    return 'Good Evening'
-  }
-
   const getUserName = () => {
     // Try to get name from user metadata first
     if (user?.user_metadata?.name) {
@@ -93,15 +87,16 @@ const ChatSidebar = ({
   }
 
   return (
-    <aside 
-      className={`chat-sidebar ${isCollapsed ? 'collapsed' : ''}`}
+    <aside
+      className={`chat-sidebar ${isCollapsed ? 'collapsed' : ''} ${isMobileOpen ? 'mobile-open' : ''} ${isResizing ? 'resizing' : ''}`}
       style={{ width: isCollapsed ? 0 : width }}
+      aria-label="Conversation sidebar"
     >
       <div className="sidebar-header">
         <div className="sidebar-logo">L</div>
         <div className="sidebar-brand">
           <h2>Lumen</h2>
-          <span className="sidebar-subtitle">your lite Ai-chatbot</span>
+          <span className="sidebar-subtitle">Your Local AI Assistant</span>
         </div>
       </div>
 
@@ -114,7 +109,7 @@ const ChatSidebar = ({
           placeholder="Search..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
-          aria-label="Search"
+          aria-label="Search conversations"
         />
       </div>
 
@@ -139,28 +134,33 @@ const ChatSidebar = ({
                   selectedConversation?.id === conversation.id
 
                 return (
-                  <button
-                    type="button"
+                  <div
                     key={conversation.id}
-                    title={conversation.title || 'New Chat'}
-                    aria-current={isActive ? 'page' : undefined}
                     className={`conversation-item ${
                       isActive ? 'active' : ''
                     }`}
-                    onClick={() => onSelectConversation(conversation)}
                   >
-                    <span className="conversation-item-title">
-                      {conversation.title || 'New Chat'}
-                    </span>
+                    <button
+                      type="button"
+                      className="conversation-select-btn"
+                      title={conversation.title || 'New Chat'}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => onSelectConversation(conversation)}
+                    >
+                      <span className="conversation-item-title">
+                        {conversation.title || 'New Chat'}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       className="conversation-delete-btn"
                       onClick={(e) => handleDeleteConversation(e, conversation.id)}
                       title="Delete conversation"
+                      aria-label={`Delete conversation ${conversation.title || 'New Chat'}`}
                     >
                       ✕
                     </button>
-                  </button>
+                  </div>
                 )
               })}
             </section>
@@ -181,10 +181,19 @@ const ChatSidebar = ({
       </div>
 
       {!isCollapsed && (
-        <div 
+        <div
           className="sidebar-resize-handle"
           onMouseDown={onResizeStart}
-          title="Drag to resize sidebar"
+          onKeyDown={onResizeKeyDown}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-valuemin={240}
+          aria-valuemax={420}
+          aria-valuenow={Math.round(width)}
+          aria-valuetext={`${Math.round(width)} pixels`}
+          tabIndex={0}
+          title="Drag or use arrow keys to resize sidebar"
         />
       )}
     </aside>

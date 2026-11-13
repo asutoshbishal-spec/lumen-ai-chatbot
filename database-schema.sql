@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   title VARCHAR(255) NOT NULL DEFAULT 'New Chat',
+  mode TEXT NOT NULL DEFAULT 'chat' CHECK (mode IN ('chat', 'reasoning', 'deep-research')),
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

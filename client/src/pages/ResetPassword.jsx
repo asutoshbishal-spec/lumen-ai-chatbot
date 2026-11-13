@@ -57,14 +57,24 @@ const ResetPassword = () => {
 
         <p>Enter your new password below.</p>
 
-        {error && <div className="error">{error}</div>}
-        {message && <div className="success">{message}</div>}
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        )}
+        {message && (
+          <div className="success" role="status">
+            {message}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label>New Password:</label>
+            <label htmlFor="reset-password">New Password:</label>
             <input
+              id="reset-password"
               type="password"
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
@@ -73,9 +83,11 @@ const ResetPassword = () => {
           </div>
 
           <div className="form-group">
-            <label>Confirm New Password:</label>
+            <label htmlFor="reset-confirm-password">Confirm New Password:</label>
             <input
+              id="reset-confirm-password"
               type="password"
+              autoComplete="new-password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               required

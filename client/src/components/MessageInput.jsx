@@ -50,7 +50,9 @@ const MessageInput = ({ onSendMessage, isAiResponding, onStopGeneration }) => {
           placeholder="Type a message... (Enter to send, Shift+Enter for new line)"
           className="message-input-field"
           rows={1}
+          maxLength={8000}
           disabled={isAiResponding}
+          aria-label="Message input"
         />
         {isAiResponding ? (
           <button
@@ -58,6 +60,7 @@ const MessageInput = ({ onSendMessage, isAiResponding, onStopGeneration }) => {
             onClick={handleStop}
             className="stop-btn"
             title="Stop generation"
+            aria-label="Stop AI response generation"
           >
             Stop
           </button>
@@ -67,6 +70,7 @@ const MessageInput = ({ onSendMessage, isAiResponding, onStopGeneration }) => {
             className="send-btn"
             disabled={!message.trim()}
             title="Send message"
+            aria-label="Send message"
           >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <line x1="22" y1="2" x2="11" y2="13"></line>

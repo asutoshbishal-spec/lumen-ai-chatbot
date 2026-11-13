@@ -22,3 +22,7 @@ Thumbs.db
 # Editor settings
 .vscode/
 .idea/
+
+
+# Local SearXNG runtime configuration and secrets
+infra/searxng/core-config/settings.yml

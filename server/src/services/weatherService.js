@@ -1,9 +1,18 @@
-const WEATHER_API_URL = 'https://api.open-meteo.com/v1/forecast'
+import { fetchWithTimeout } from '../utils/fetch.js'
 
-export const getWeather = async (latitude, longitude) => {
+const WEATHER_API_URL = 'https://api.open-meteo.com/v1/forecast'
+const WEATHER_TIMEOUT_MS = 10000
+
+export const getWeather = async (latitude, longitude, { signal } = {}) => {
   if (
     typeof latitude !== 'number' ||
-    typeof longitude !== 'number'
+    !Number.isFinite(latitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    typeof longitude !== 'number' ||
+    !Number.isFinite(longitude) ||
+    longitude < -180 ||
+    longitude > 180
   ) {
     throw new Error('Valid location coordinates are required.')
   }
@@ -23,7 +32,10 @@ export const getWeather = async (latitude, longitude) => {
   url.searchParams.set('timezone', 'auto')
   url.searchParams.set('forecast_days', '3')
 
-  const response = await fetch(url)
+  const response = await fetchWithTimeout(url, {
+    signal,
+    timeoutMs: WEATHER_TIMEOUT_MS,
+  })
 
   if (!response.ok) {
     throw new Error('Unable to retrieve weather information.')
@@ -31,7 +43,7 @@ export const getWeather = async (latitude, longitude) => {
 
   const data = await response.json()
 
-  if (!data.current || !data.daily) {
+  if (!data.current || !data.daily?.time?.length) {
     throw new Error('Weather information is incomplete.')
   }
 
@@ -65,4 +77,36 @@ export const getWeatherDescription = (code) => {
   }
 
   return weatherCodes[code] || 'Unknown weather conditions'
+}
+
+const valueAt = (array, index) =>
+  Array.isArray(array) && index < array.length ? array[index] : null
+
+export const buildWeatherContext = (location, weatherData) => {
+  if (!location || !weatherData?.current || !weatherData?.daily) {
+    throw new Error('Weather location and weather data are required.')
+  }
+
+  const daily = weatherData.daily
+
+  return {
+    city: location.name || 'Selected location',
+    country: location.country || '',
+    timezone: weatherData.timezone || 'auto',
+    currentTemp: weatherData.current.temperature_2m,
+    feelsLike: weatherData.current.apparent_temperature,
+    humidity: weatherData.current.relative_humidity_2m,
+    windSpeed: weatherData.current.wind_speed_10m,
+    description: getWeatherDescription(weatherData.current.weather_code),
+    highTemp: valueAt(daily.temperature_2m_max, 0),
+    lowTemp: valueAt(daily.temperature_2m_min, 0),
+    precipitation: valueAt(daily.precipitation_probability_max, 0),
+    dailyForecast: (daily.time || []).slice(0, 3).map((date, index) => ({
+      date,
+      description: getWeatherDescription(valueAt(daily.weather_code, index)),
+      highTemp: valueAt(daily.temperature_2m_max, index),
+      lowTemp: valueAt(daily.temperature_2m_min, index),
+      precipitation: valueAt(daily.precipitation_probability_max, index),
+    })),
+  }
 }

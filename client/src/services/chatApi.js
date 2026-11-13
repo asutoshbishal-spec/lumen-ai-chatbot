@@ -1,9 +1,11 @@
 import axios from 'axios'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001'
+const API_TIMEOUT_MS = Number(import.meta.env.VITE_API_TIMEOUT_MS) || 180000
 
 const api = axios.create({
   baseURL: API_URL,
+  timeout: API_TIMEOUT_MS,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -23,8 +25,13 @@ export const getConversations = async () => {
   return response.data
 }
 
-export const createConversation = async (title) => {
-  const response = await api.post('/api/conversations', { title })
+
+export const createConversation = async (title, mode = 'chat') => {
+  const response = await api.post('/api/conversations', {
+    title,
+    mode,
+  })
+
   return response.data
 }
 
@@ -36,17 +43,18 @@ export const getMessages = async (conversationId) => {
 export const sendMessage = async (
   conversationId,
   content,
-  weatherContext = null,
+  weatherLocation = null,
   signal
 ) => {
   const response = await api.post(
     `/api/conversations/${conversationId}/messages`,
     {
       content,
-      weatherContext,
+      weatherLocation,
     },
     {
       signal,
+      timeout: API_TIMEOUT_MS,
     }
   )
 

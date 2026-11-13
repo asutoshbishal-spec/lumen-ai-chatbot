@@ -1,28 +1,18 @@
-import express from 'express'
-import cors from 'cors'
-import dotenv from 'dotenv'
-import conversationsRouter from './routes/conversations.js'
-import chatRouter from './routes/chat.js'
+import { config, assertServerConfig } from './config.js'
 
-dotenv.config()
+assertServerConfig()
 
-const app = express()
-const PORT = process.env.PORT || 3001
+const { createApp } = await import('./app.js')
+const app = createApp()
 
-// Middleware
-app.use(cors())
-app.use(express.json())
-
-// Routes
-app.use('/api/conversations', conversationsRouter)
-app.use('/api/conversations', chatRouter)
-
-// Health check
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok' })
+const server = app.listen(config.port, () => {
+  console.log(`Server running on port ${config.port}`)
 })
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`)
-})
+const shutdown = (signal) => {
+  console.log(`${signal} received. Shutting down server.`)
+  server.close(() => process.exit(0))
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))

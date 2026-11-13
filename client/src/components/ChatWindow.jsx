@@ -1,11 +1,12 @@
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
-import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
+
+const SyntaxHighlighterBlock = lazy(() => import('./SyntaxHighlighterBlock.jsx'))
 
 const ChatWindow = ({ messages, user, onFeatureSelect, isAiResponding, chatWindowRef }) => {
   const [copiedCode, setCopiedCode] = useState(null)
+  const [copiedMessage, setCopiedMessage] = useState(null)
 
   const getGreeting = () => {
     const hour = new Date().getHours()
@@ -32,18 +33,32 @@ const ChatWindow = ({ messages, user, onFeatureSelect, isAiResponding, chatWindo
     }
   }
 
-  const handleCopyCode = (code, language) => {
-    navigator.clipboard.writeText(code)
-    setCopiedCode(`${language}-${code.slice(0, 20)}`)
-    setTimeout(() => setCopiedCode(null), 2000)
+  const copyToClipboard = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch (error) {
+      console.error('Clipboard copy failed:', error)
+      return false
+    }
   }
 
-  const handleCopyMessage = (content) => {
-    navigator.clipboard.writeText(content)
+  const handleCopyCode = async (code, language) => {
+    if (await copyToClipboard(code)) {
+      setCopiedCode(code)
+      setTimeout(() => setCopiedCode(null), 2000)
+    }
+  }
+
+  const handleCopyMessage = async (content) => {
+    if (await copyToClipboard(content)) {
+      setCopiedMessage(content)
+      setTimeout(() => setCopiedMessage(null), 2000)
+    }
   }
 
   return (
-    <div className="chat-window" ref={chatWindowRef}>
+    <div className="chat-window" ref={chatWindowRef} role="log" aria-label="Chat messages" aria-live="polite">
       <div className="chat-window-inner">
         {messages.length === 0 ? (
           <div className="empty-state">
@@ -61,14 +76,6 @@ const ChatWindow = ({ messages, user, onFeatureSelect, isAiResponding, chatWindo
               >
                 <span className="action-icon">🧠</span>
                 <span>Reasoning</span>
-              </button>
-              <button
-                type="button"
-                className="action-btn"
-                onClick={() => handleFeatureClick('create-image')}
-              >
-                <span className="action-icon">🎨</span>
-                <span>Create Image</span>
               </button>
               <button
                 type="button"
@@ -100,22 +107,26 @@ const ChatWindow = ({ messages, user, onFeatureSelect, isAiResponding, chatWindo
                                 <div className="code-block-header">
                                   <span className="code-language">{language}</span>
                                   <button
+                                    type="button"
                                     className="copy-code-btn"
                                     onClick={() => handleCopyCode(codeString, language)}
                                     title="Copy code"
+                                    aria-label={`Copy ${language || 'code'} snippet`}
                                   >
-                                    {copiedCode === `${language}-${codeString.slice(0, 20)}` ? 'Copied!' : 'Copy'}
+                                    {copiedCode === codeString ? 'Copied!' : 'Copy'}
                                   </button>
                                 </div>
-                                <SyntaxHighlighter
-                                  style={vscDarkPlus}
-                                  language={language}
-                                  PreTag="div"
-                                  className="code-block"
-                                  {...props}
+                                <Suspense
+                                  fallback={
+                                    <pre className="code-block code-block-loading">
+                                      <code>{codeString}</code>
+                                    </pre>
+                                  }
                                 >
-                                  {codeString}
-                                </SyntaxHighlighter>
+                                  <SyntaxHighlighterBlock language={language}>
+                                    {codeString}
+                                  </SyntaxHighlighterBlock>
+                                </Suspense>
                               </div>
                             )
                           }
@@ -125,7 +136,7 @@ const ChatWindow = ({ messages, user, onFeatureSelect, isAiResponding, chatWindo
                             </code>
                           )
                         },
-                        a({ children, href, ...props }) {
+                        a({ node, children, href, ...props }) {
                           return (
                             <a
                               href={href}
@@ -149,11 +160,13 @@ const ChatWindow = ({ messages, user, onFeatureSelect, isAiResponding, chatWindo
                 {msg.role === 'assistant' && (
                   <div className="message-actions">
                     <button
+                      type="button"
                       className="message-action-btn"
                       onClick={() => handleCopyMessage(msg.content)}
                       title="Copy response"
+                      aria-label="Copy response"
                     >
-                      Copy
+                      {copiedMessage === msg.content ? 'Copied' : 'Copy'}
                     </button>
                   </div>
                 )}
@@ -162,7 +175,7 @@ const ChatWindow = ({ messages, user, onFeatureSelect, isAiResponding, chatWindo
             {isAiResponding && (
               <div className="message assistant">
                 <div className="message-content">
-                  <div className="typing-indicator">
+                  <div className="typing-indicator" role="status" aria-label="AI is responding">
                     <span></span>
                     <span></span>
                     <span></span>
