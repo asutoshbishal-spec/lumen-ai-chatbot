@@ -47,6 +47,8 @@ The app supports normal chat, structured reasoning conversations, web-backed Dee
 - Supabase JavaScript Client
 - Ollama HTTP API
 - SearXNG JSON search API
+- Undici — DNS-pinned HTTP connections for Deep Research page fetching
+- ipaddr.js — IPv4 and IPv6 address classification for SSRF protection
 - Open-Meteo Weather/Geocoding APIs
 
 ### AI and Research
@@ -94,12 +96,19 @@ chatbot-app/
 │   │   ├── utils/
 │   │   │   ├── errors.js
 │   │   │   ├── fetch.js
+│   │   │   ├── pinnedFetch.js
 │   │   │   ├── routeError.js
 │   │   │   └── validation.js
 │   │   ├── app.js
 │   │   ├── config.js
 │   │   └── index.js
 │   ├── tests/
+│   │   ├── aiService.test.js
+│   │   ├── app.test.js
+│   │   ├── fetch.test.js
+│   │   ├── pinnedFetch.test.js
+│   │   ├── researchService.test.js
+│   │   └── validation.test.js
 │   ├── .env.example
 │   └── package.json
 │
@@ -111,12 +120,13 @@ chatbot-app/
 │   └── ci.yml
 ├── database-schema.sql
 ├── update-conversation-titles.sql
+├── docs/
 └── README.md
 ```
 
 ## Prerequisites
 
-- Node.js 20+ (Node.js 22 LTS recommended)
+- Node.js 22.19+ (Node.js 24 LTS recommended; required by `undici` 8.x)
 - npm
 - Git
 - A Supabase project
@@ -132,6 +142,8 @@ chatbot-app/
 3. Run `database-schema.sql` for a fresh installation.
 4. If upgrading an existing database, run `database-migrations/001_add_conversation_mode.sql`.
 5. Confirm RLS is enabled on `conversations` and `messages`.
+
+If you are upgrading an existing database that still has conversations titled `New Chat`, you can optionally run `update-conversation-titles.sql` once to backfill titles from each conversation's first user message (truncated to 50 characters). The same update can also be triggered through `POST /api/conversations/update-titles`.
 
 The schema grants users access only to their own conversations/messages. The backend uses the service role key, so ownership is also enforced in API queries.
 
@@ -329,8 +341,29 @@ Never put `SUPABASE_SERVICE_ROLE_KEY` in frontend variables or client code.
 - `express.json` is limited to `100kb`; messages are limited to `MAX_MESSAGE_LENGTH`.
 - Helmet sets security headers and CORS is allowlisted through `CORS_ORIGIN`.
 - Rate limits are in-memory per backend instance; use a shared store if you scale horizontally.
-- Deep Research page fetching only follows public HTTP(S) URLs, blocks private/link-local/loopback addresses, caps downloaded bytes, and treats source text as untrusted data.
+- Deep Research page fetching only follows public HTTP(S) URLs and treats source text as untrusted data. Its SSRF protections are described below.
 - Weather context is generated server-side from Open-Meteo; clients send only location coordinates/names.
+
+## Deep Research SSRF Protections
+
+Deep Research webpage fetching uses three cooperating utilities:
+
+- `server/src/utils/pinnedFetch.js` — DNS resolution, public-address validation, connection-level DNS pinning and TLS hostname preservation.
+- `server/src/services/researchService.js` — URL validation, redirect rejection, response-size limits and webpage text extraction.
+- `server/src/utils/fetch.js` — request timeout, response-body streaming and cancellation cleanup.
+
+- The URL is resolved **once**; every returned address is validated before any connection is attempted.
+- IPv4 and IPv6 addresses are classified with `ipaddr.js`; only globally routable unicast addresses are allowed. Private, loopback, link-local, reserved, multicast, and other non-unicast ranges are rejected, as are unparseable addresses (fail closed).
+- Hostnames such as `localhost`, `*.localhost`, `*.local`, `*.internal`, and `*.home.arpa` are rejected, as are URLs with credentials or non-HTTP(S) schemes.
+- If **any** DNS answer is non-public, the entire hostname is rejected — mixed public/private DNS responses are not allowed.
+- The connection uses an Undici `Agent` with a pinned `lookup`, so the socket can only connect to the addresses that were validated. This prevents DNS rebinding between validation and connection.
+- Redirects are handled manually (`redirect: 'manual'`) and HTTP 3xx responses are rejected rather than followed, so a public URL cannot redirect into a private destination.
+- The original hostname is preserved for TLS/SNI verification; only the resolved IPs are pinned.
+- A dedicated `Agent`/dispatcher is created per request and closed after the response completes or fails.
+- A timeout covers the whole request **including body streaming**; on timeout or cancellation the body reader is cancelled and the agent is closed.
+- Downloaded bytes are bounded (`MAX_PAGE_BYTES` = 200 KB) and extracted text is truncated (`MAX_EXTRACTED_TEXT_CHARS` = 12,000).
+
+These measures substantially reduce SSRF risk but do not guarantee protection against every possible SSRF attack — for example, they do not protect against application-level abuse of legitimately public destinations.
 
 ## Deep Research Reliability
 
@@ -380,7 +413,11 @@ cd server
 npm test
 ```
 
-Covers validation, research normalization/citation checks, Ollama retry/error/cancellation behavior, and basic API health/auth/404 behavior.
+Covers validation, research normalization/citation/link checks, Ollama retry/error/cancellation behavior, fetch timeouts and parent cancellation, DNS rebinding and IP address classification (`pinnedFetch.test.js`), redirect rejection, API health/auth/404 behavior, and input validation.
+
+Verified results: **34/34 backend tests pass** (`node --test`), **7/7 frontend tests pass** (`vitest run`), the frontend production build passes (`npm run build`), `docker compose config` validation for `infra/searxng` passes, and `npm audit` reports 0 vulnerabilities for both `server` and `client`.
+
+These are automated unit/regression tests with mocked network and service boundaries. They do **not** verify live integrations — real Supabase auth/PostgreSQL/RLS, real Ollama inference, and a real SearXNG instance must be validated separately using the manual checklist below.
 
 ### Frontend
 
@@ -390,9 +427,16 @@ npm test
 npm run build
 ```
 
-Covers sidebar button structure/search, message input keyboard behavior, chat rendering/accessibility states, and production bundling.
+Verified locally: 7/7 frontend tests pass and the production build succeeds.
 
 ### Manual production validation checklist
+
+Passing the automated tests above does **not** verify live integrations. The following still require separate verification against real services:
+
+- Live Supabase authentication, PostgreSQL, and RLS policies.
+- Real Ollama inference quality and performance on your hardware.
+- The real SearXNG Deep Research workflow end to end.
+- GitHub Actions execution after the code is pushed (the workflow file is `.github/workflows/ci.yml`).
 
 - [ ] Apply `database-schema.sql` or migration `001_add_conversation_mode.sql` in Supabase.
 - [ ] Verify RLS policies allow each user to access only their own conversations/messages.
