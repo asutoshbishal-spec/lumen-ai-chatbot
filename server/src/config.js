@@ -39,10 +39,17 @@ export const config = {
 
   supabaseUrl: process.env.SUPABASE_URL || '',
   supabaseServiceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+  // Per-operation cap for PostgREST calls. Each query also shares the
+  // remaining CHAT_REQUEST_BUDGET_MS, so the effective timeout is the
+  // smaller of the two.
+  supabaseTimeoutMs: parseInteger(process.env.SUPABASE_TIMEOUT_MS, 10000, {
+    min: 500,
+    max: 60000,
+  }),
 
   ollamaBaseUrl: (process.env.OLLAMA_BASE_URL || 'http://localhost:11434').replace(/\/+$/, ''),
   ollamaModel: process.env.OLLAMA_MODEL || 'granite4.1:3b',
-  ollamaTimeoutMs: parseInteger(process.env.OLLAMA_TIMEOUT_MS, 120000, {
+  ollamaTimeoutMs: parseInteger(process.env.OLLAMA_TIMEOUT_MS, 300000, {
     min: 5000,
     max: 600000,
   }),
@@ -54,6 +61,20 @@ export const config = {
     min: 100,
     max: 10000,
   }),
+  // Overall budget for one chat request, shared by every Ollama attempt and
+  // retry delay. Must stay below the frontend Axios timeout.
+  chatRequestBudgetMs: parseInteger(process.env.CHAT_REQUEST_BUDGET_MS, 360000, {
+    min: 10000,
+    max: 900000,
+  }),
+  // The frontend Axios timeout this deployment is expected to use
+  // (VITE_API_TIMEOUT_MS). The chat budget must stay below it so the backend
+  // always answers before the client gives up.
+  expectedFrontendTimeoutMs: parseInteger(
+    process.env.EXPECTED_FRONTEND_TIMEOUT_MS,
+    370000,
+    { min: 30000, max: 1200000 }
+  ),
 
   searxngBaseUrl: (process.env.SEARXNG_BASE_URL || 'http://127.0.0.1:8080').replace(/\/+$/, ''),
   searxngTimeoutMs: parseInteger(process.env.SEARXNG_TIMEOUT_MS, 10000, {
@@ -105,5 +126,14 @@ export const assertServerConfig = () => {
 
   if (missing.length > 0) {
     throw new Error(`Missing required environment variables: ${missing.join(', ')}`)
+  }
+
+  if (config.chatRequestBudgetMs >= config.expectedFrontendTimeoutMs) {
+    throw new Error(
+      `CHAT_REQUEST_BUDGET_MS (${config.chatRequestBudgetMs}) must be lower than ` +
+        `EXPECTED_FRONTEND_TIMEOUT_MS (${config.expectedFrontendTimeoutMs}) so the ` +
+        `backend answers before the frontend Axios timeout. Align ` +
+        `CHAT_REQUEST_BUDGET_MS and VITE_API_TIMEOUT_MS / EXPECTED_FRONTEND_TIMEOUT_MS.`
+    )
   }
 }

@@ -47,10 +47,14 @@ export const fetchWithTimeout = async (url, options = {}) => {
   const timed = createTimedSignal(signal, timeoutMs)
 
   let settled = false
+  let cancelReader = null
   const cleanup = () => {
     if (settled) return
     settled = true
     timed.cleanup()
+    if (cancelReader) {
+      timed.signal.removeEventListener('abort', cancelReader)
+    }
     onCleanup?.()
   }
 
@@ -69,6 +73,13 @@ export const fetchWithTimeout = async (url, options = {}) => {
     // Keep the timer active until the original response body is consumed.
     const reader = response.body.getReader()
 
+    // Cancel the underlying body reader as soon as the timeout or the parent
+    // signal fires, without waiting for the pending read to settle.
+    cancelReader = () => {
+      reader.cancel().catch(() => {})
+    }
+    timed.signal.addEventListener('abort', cancelReader, { once: true })
+
     const timedBody = new ReadableStream({
       async pull(controller) {
         try {
@@ -76,13 +87,30 @@ export const fetchWithTimeout = async (url, options = {}) => {
 
           if (done) {
             cleanup()
-            controller.close()
+
+            if (timed.didTimeout() && !signal?.aborted) {
+              controller.error(createTimeoutError())
+            } else if (timed.signal.aborted) {
+              const error = new Error('Aborted')
+              error.name = 'AbortError'
+              controller.error(error)
+            } else {
+              controller.close()
+            }
             return
           }
 
           controller.enqueue(value)
         } catch (error) {
           cleanup()
+
+          // Release the underlying body reader/socket on timeout or
+          // cancellation so no connection is left open.
+          try {
+            await reader.cancel(error)
+          } catch {
+            // The reader may already be closed; nothing else to release.
+          }
 
           if (timed.didTimeout() && !signal?.aborted) {
             controller.error(createTimeoutError())

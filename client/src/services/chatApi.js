@@ -1,7 +1,9 @@
 import axios from 'axios'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001'
-const API_TIMEOUT_MS = Number(import.meta.env.VITE_API_TIMEOUT_MS) || 180000
+// Must exceed the backend CHAT_REQUEST_BUDGET_MS (default 360000) so the
+// server always answers before the client gives up.
+export const API_TIMEOUT_MS = Number(import.meta.env.VITE_API_TIMEOUT_MS) || 370000
 
 const api = axios.create({
   baseURL: API_URL,

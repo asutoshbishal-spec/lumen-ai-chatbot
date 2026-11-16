@@ -91,7 +91,7 @@ const buildResearchSection = (researchContext) => {
     publishedDate: source.publishedDate,
     engine: source.engine,
     contentStatus: source.contentStatus,
-    excerpt: String(source.content || source.snippet || '').slice(0, 3000),
+    excerpt: String(source.content || source.snippet || '').slice(0, 1500),
   }))
 
   return `
@@ -151,7 +151,7 @@ ${buildResearchSection(researchContext)}
 `.trim()
 }
 
-const prepareChatMessages = (messages) =>
+const prepareChatMessages = (messages, maxMessages = 20) =>
   (Array.isArray(messages) ? messages : [])
     .filter(
       (message) =>
@@ -160,7 +160,7 @@ const prepareChatMessages = (messages) =>
         typeof message.content === 'string' &&
         message.content.trim()
     )
-    .slice(-20)
+    .slice(-maxMessages)
     .map((message) => ({
       role: message.role,
       content: message.content.slice(0, 12000),
@@ -182,9 +182,14 @@ const sleep = (ms, signal) =>
 
     const abort = () => {
       cleanup()
-      const error = signal.reason instanceof Error
-        ? signal.reason
-        : new Error('Aborted')
+      const reason = signal.reason
+      // DOMException reasons (e.g. AbortError) have a read-only name and are
+      // already abort errors, so reject with them directly.
+      if (reason && typeof reason === 'object' && 'name' in reason) {
+        reject(reason)
+        return
+      }
+      const error = new Error('Aborted')
       error.name = 'AbortError'
       reject(error)
     }
@@ -241,10 +246,10 @@ const createOllamaHttpError = (status, upstreamMessage) => {
   )
 }
 
-const requestOllamaOnce = async (systemContent, messages, signal) => {
+const requestOllamaOnce = async (systemContent, messages, signal, timeoutMs) => {
   const response = await fetchWithTimeout(`${config.ollamaBaseUrl}/api/chat`, {
     method: 'POST',
-    timeoutMs: config.ollamaTimeoutMs,
+    timeoutMs,
     signal,
     headers: {
       'Content-Type': 'application/json',
@@ -337,15 +342,55 @@ const classifyOllamaError = (error) => {
   )
 }
 
-const generateWithRetries = async (systemContent, messages, signal) => {
+const createBudgetExceededError = (deadline) =>
+  new OllamaServiceError(
+    `The chat request exceeded its overall time budget of ${Math.round(
+      (deadline?.budgetMs ?? config.chatRequestBudgetMs) / 1000
+    )} seconds. Please try again.`,
+    {
+      statusCode: 504,
+      code: 'CHAT_REQUEST_BUDGET_EXCEEDED',
+      retryable: false,
+    }
+  )
+
+// Returns true when the failure was caused by the shared request deadline
+// rather than by the per-attempt Ollama timeout. Attempt timeouts are capped
+// at the remaining budget, so a TimeoutError with (almost) no budget left is
+// a budget expiry.
+const isBudgetExceeded = (deadline, error) =>
+  Boolean(deadline) &&
+  (deadline.expired() ||
+    (error?.name === 'TimeoutError' && deadline.remainingMs() <= 100))
+
+const generateWithRetries = async (systemContent, messages, signal, deadline) => {
   let attempt = 0
 
   while (true) {
+    if (deadline?.expired()) {
+      throw createBudgetExceededError(deadline)
+    }
+
+    const remainingMs = deadline ? deadline.remainingMs() : null
+    const attemptTimeoutMs =
+      remainingMs === null
+        ? config.ollamaTimeoutMs
+        : Math.min(config.ollamaTimeoutMs, remainingMs)
+
     try {
-      return await requestOllamaOnce(systemContent, messages, signal)
+      return await requestOllamaOnce(
+        systemContent,
+        messages,
+        signal,
+        attemptTimeoutMs
+      )
     } catch (error) {
       if (isAbortError(error) || signal?.aborted) {
         throw error
+      }
+
+      if (isBudgetExceeded(deadline, error)) {
+        throw createBudgetExceededError(deadline)
       }
 
       const serviceError = classifyOllamaError(error)
@@ -355,7 +400,13 @@ const generateWithRetries = async (systemContent, messages, signal) => {
       }
 
       attempt += 1
-      const delay = config.ollamaRetryDelayMs * 2 ** (attempt - 1)
+      const backoff = config.ollamaRetryDelayMs * 2 ** (attempt - 1)
+      const delay =
+        remainingMs === null ? backoff : Math.min(backoff, deadline.remainingMs())
+
+      if (delay <= 0) {
+        throw createBudgetExceededError(deadline)
+      }
 
       console.warn(
         `Ollama request failed with ${serviceError.code}; retrying in ${delay}ms (attempt ${attempt + 1}/${config.ollamaMaxRetries + 1}).`
@@ -370,13 +421,19 @@ export const generateAIResponse = async (
   messages,
   weatherContext = null,
   signal,
-  researchContext = null
+  researchContext = null,
+  deadline = null
 ) => {
   try {
     const systemContent = buildSystemContent(weatherContext, researchContext)
-    const chatMessages = prepareChatMessages(messages)
+    // Deep research already carries a large SOURCE_DATA_JSON payload, so keep
+    // the conversation history short to avoid exceeding local model limits.
+    const chatMessages = prepareChatMessages(
+      messages,
+      researchContext ? 6 : 20
+    )
 
-    return await generateWithRetries(systemContent, chatMessages, signal)
+    return await generateWithRetries(systemContent, chatMessages, signal, deadline)
   } catch (error) {
     if (isAbortError(error) || signal?.aborted) {
       throw error

@@ -1,9 +1,10 @@
 import { fetchWithTimeout } from '../utils/fetch.js'
+import { timeoutWithinDeadline } from '../utils/deadline.js'
 
 const WEATHER_API_URL = 'https://api.open-meteo.com/v1/forecast'
 const WEATHER_TIMEOUT_MS = 10000
 
-export const getWeather = async (latitude, longitude, { signal } = {}) => {
+export const getWeather = async (latitude, longitude, { signal, deadline } = {}) => {
   if (
     typeof latitude !== 'number' ||
     !Number.isFinite(latitude) ||
@@ -34,7 +35,7 @@ export const getWeather = async (latitude, longitude, { signal } = {}) => {
 
   const response = await fetchWithTimeout(url, {
     signal,
-    timeoutMs: WEATHER_TIMEOUT_MS,
+    timeoutMs: timeoutWithinDeadline(deadline, WEATHER_TIMEOUT_MS),
   })
 
   if (!response.ok) {

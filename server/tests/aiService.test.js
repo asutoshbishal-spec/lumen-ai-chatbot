@@ -81,3 +81,85 @@ test('generateAIResponse preserves cancellation', async () => {
     (error) => error.name === 'AbortError'
   )
 })
+
+test('generateAIResponse stops retrying when the request is cancelled during backoff', async () => {
+  let calls = 0
+
+  globalThis.fetch = async () => {
+    calls += 1
+    const error = new TypeError('fetch failed')
+    error.cause = { code: 'ECONNREFUSED' }
+    throw error
+  }
+
+  const controller = new AbortController()
+  const pending = generateAIResponse(
+    [{ role: 'user', content: 'Hello' }],
+    null,
+    controller.signal
+  )
+
+  setTimeout(() => controller.abort(), 5)
+
+  await assert.rejects(pending, (error) => error.name === 'AbortError')
+  assert.equal(calls, 1)
+})
+
+test('generateAIResponse fails with a budget error when the deadline expires', async () => {
+  const { createRequestDeadline } = await import('../src/utils/deadline.js')
+
+  globalThis.fetch = async () => {
+    const error = new TypeError('fetch failed')
+    error.cause = { code: 'ECONNREFUSED' }
+    throw error
+  }
+
+  const deadline = createRequestDeadline(80)
+
+  await assert.rejects(
+    generateAIResponse(
+      [{ role: 'user', content: 'Hello' }],
+      null,
+      null,
+      null,
+      deadline
+    ),
+    (error) => {
+      assert.ok(error instanceof OllamaServiceError)
+      assert.equal(error.code, 'CHAT_REQUEST_BUDGET_EXCEEDED')
+      assert.equal(error.statusCode, 504)
+      assert.equal(error.retryable, false)
+      return true
+    }
+  )
+})
+
+test('generateAIResponse rejects immediately when the deadline is already expired', async () => {
+  let calls = 0
+
+  globalThis.fetch = async () => {
+    calls += 1
+    return new Response(
+      JSON.stringify({ message: { content: 'Should not happen' } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }
+
+  const deadline = {
+    budgetMs: 1,
+    remainingMs: () => 0,
+    expired: () => true,
+  }
+
+  await assert.rejects(
+    generateAIResponse(
+      [{ role: 'user', content: 'Hello' }],
+      null,
+      null,
+      null,
+      deadline
+    ),
+    (error) => error.code === 'CHAT_REQUEST_BUDGET_EXCEEDED'
+  )
+  assert.equal(calls, 0)
+})

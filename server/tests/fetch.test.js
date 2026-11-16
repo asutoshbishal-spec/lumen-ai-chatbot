@@ -103,3 +103,61 @@ test('fetchWithTimeout preserves parent cancellation while reading the response 
     (error) => error.name === 'AbortError'
   )
 })
+
+test('fetchWithTimeout cancels the response body reader on timeout', async () => {
+  let readerCancelled = false
+
+  globalThis.fetch = async () => {
+    // A body that never produces data; only cancellation can settle it.
+    const body = new ReadableStream({
+      pull() {},
+      cancel() {
+        readerCancelled = true
+      },
+    })
+
+    return new Response(body, { status: 200 })
+  }
+
+  const response = await fetchWithTimeout('https://example.test', {
+    timeoutMs: 20,
+  })
+
+  await assert.rejects(
+    response.text(),
+    (error) => error.name === 'TimeoutError'
+  )
+  assert.equal(readerCancelled, true)
+})
+
+test('fetchWithTimeout cancels the response body reader on parent abort', async () => {
+  let readerCancelled = false
+
+  globalThis.fetch = async () => {
+    const body = new ReadableStream({
+      pull() {},
+      cancel() {
+        readerCancelled = true
+      },
+    })
+
+    return new Response(body, { status: 200 })
+  }
+
+  const parentController = new AbortController()
+
+  const response = await fetchWithTimeout('https://example.test', {
+    signal: parentController.signal,
+    timeoutMs: 5000,
+  })
+
+  const bodyPromise = response.text()
+
+  parentController.abort()
+
+  await assert.rejects(
+    bodyPromise,
+    (error) => error.name === 'AbortError'
+  )
+  assert.equal(readerCancelled, true)
+})

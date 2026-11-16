@@ -12,8 +12,47 @@ import {
 import { getWeather, buildWeatherContext } from '../services/weatherService.js'
 import { sendRouteError } from '../utils/routeError.js'
 import { validateMessageBody, validateUuidParam } from '../utils/validation.js'
+import { config } from '../config.js'
+import {
+  createRequestDeadline,
+  isDeadlineError,
+  timeoutWithinDeadline,
+  RequestDeadlineError,
+  SupabaseOperationTimeoutError,
+} from '../utils/deadline.js'
+import { createTimedSignal } from '../utils/fetch.js'
 
 const router = express.Router()
+
+// Runs one PostgREST call bounded by both the per-operation cap and the
+// remaining shared request budget, and propagates client cancellation into
+// the fetch. postgrest-js resolves aborts as { error } instead of throwing,
+// so a local timeout is translated back into an error: CHAT_REQUEST_BUDGET_
+// EXCEEDED when the shared deadline genuinely expired, SUPABASE_OPERATION_
+// TIMEOUT when only this operation's own cap fired. A client abort is never
+// classified as a timeout.
+const runBoundedQuery = async (deadline, signal, build) => {
+  const timeoutMs = timeoutWithinDeadline(
+    deadline,
+    config.supabaseTimeoutMs
+  )
+  const timed = createTimedSignal(signal, timeoutMs)
+
+  try {
+    const result = await build(timed.signal)
+
+    if (result?.error && timed.didTimeout() && !signal?.aborted) {
+      if (deadline?.expired()) {
+        throw new RequestDeadlineError(deadline.budgetMs)
+      }
+      throw new SupabaseOperationTimeoutError(timeoutMs)
+    }
+
+    return result
+  } finally {
+    timed.cleanup()
+  }
+}
 
 const WEATHER_QUESTION_REGEX =
   /\b(weather|temperature|temp|forecast|rain|raining|rainfall|snow|snowfall|humidity|wind|sunny|cloudy|thunderstorm)\b/i
@@ -42,6 +81,10 @@ router.post(
     res.on('close', abortGeneration)
 
     try {
+      // One overall budget per chat request; every Ollama attempt and retry
+      // delay shares it and nothing resets it.
+      const deadline = createRequestDeadline(config.chatRequestBudgetMs)
+
       const conversationId = validateUuidParam(
         req.params.conversationId,
         'conversationId'
@@ -49,27 +92,39 @@ router.post(
       const { content, weatherLocation } = validateMessageBody(req.body)
 
       // Verify the conversation belongs to the user
-      const { data: conversation, error: convError } = await supabase
-        .from('conversations')
-        .select('id, title, mode')
-        .eq('id', conversationId)
-        .eq('user_id', req.user.id)
-        .single()
+      const { data: conversation, error: convError } = await runBoundedQuery(
+        deadline,
+        controller.signal,
+        (querySignal) =>
+          supabase
+            .from('conversations')
+            .select('id, title, mode')
+            .eq('id', conversationId)
+            .eq('user_id', req.user.id)
+            .single()
+            .abortSignal(querySignal)
+      )
 
       if (convError || !conversation) {
         return res.status(404).json({ error: 'Conversation not found' })
       }
 
       // Save user message
-      const { error: userError } = await supabase
-        .from('messages')
-        .insert([
-          {
-            conversation_id: conversationId,
-            role: 'user',
-            content,
-          },
-        ])
+      const { error: userError } = await runBoundedQuery(
+        deadline,
+        controller.signal,
+        (querySignal) =>
+          supabase
+            .from('messages')
+            .insert([
+              {
+                conversation_id: conversationId,
+                role: 'user',
+                content,
+              },
+            ])
+            .abortSignal(querySignal)
+      )
 
       if (userError) throw userError
 
@@ -78,18 +133,27 @@ router.post(
         const truncatedTitle =
           content.length > 50 ? `${content.substring(0, 50)}...` : content
 
-        await supabase
-          .from('conversations')
-          .update({ title: truncatedTitle })
-          .eq('id', conversationId)
+        await runBoundedQuery(deadline, controller.signal, (querySignal) =>
+          supabase
+            .from('conversations')
+            .update({ title: truncatedTitle })
+            .eq('id', conversationId)
+            .abortSignal(querySignal)
+        )
       }
 
       // Get conversation history for context
-      const { data: history, error: historyError } = await supabase
-        .from('messages')
-        .select('role, content')
-        .eq('conversation_id', conversationId)
-        .order('created_at', { ascending: true })
+      const { data: history, error: historyError } = await runBoundedQuery(
+        deadline,
+        controller.signal,
+        (querySignal) =>
+          supabase
+            .from('messages')
+            .select('role, content')
+            .eq('conversation_id', conversationId)
+            .order('created_at', { ascending: true })
+            .abortSignal(querySignal)
+      )
 
       if (historyError) throw historyError
 
@@ -102,7 +166,7 @@ router.post(
           const weatherData = await getWeather(
             weatherLocation.latitude,
             weatherLocation.longitude,
-            { signal: controller.signal }
+            { signal: controller.signal, deadline }
           )
 
           if (!controller.signal.aborted) {
@@ -110,6 +174,7 @@ router.post(
           }
         } catch (weatherError) {
           if (controller.signal.aborted) return
+          if (isDeadlineError(weatherError)) throw weatherError
 
           console.error('Weather context fetch failed:', weatherError.message)
         }
@@ -124,9 +189,11 @@ router.post(
           researchContext = await searchWeb(content, {
             signal: controller.signal,
             limit: 5,
+            deadline,
           })
         } catch (searchError) {
           if (controller.signal.aborted) return
+          if (isDeadlineError(searchError)) throw searchError
 
           if (
             searchError.message.includes('Research query') ||
@@ -157,7 +224,8 @@ router.post(
             history || [],
             weatherContext,
             controller.signal,
-            researchContext
+            researchContext,
+            deadline
           )
         }
       } else {
@@ -165,7 +233,9 @@ router.post(
         aiResponse = await generateAIResponse(
           history || [],
           weatherContext,
-          controller.signal
+          controller.signal,
+          null,
+          deadline
         )
       }
 
@@ -198,23 +268,62 @@ ${formatResearchVerification(researchVerification, researchContext)}
       }
 
       // Save AI response
-      const { data: assistantMessage, error: assistantError } = await supabase
-        .from('messages')
-        .insert([
-          {
-            conversation_id: conversationId,
-            role: 'assistant',
-            content: assistantContent,
-          },
-        ])
-        .select()
-        .single()
+      const { data: assistantMessage, error: assistantError } =
+        await runBoundedQuery(deadline, controller.signal, (querySignal) =>
+          supabase
+            .from('messages')
+            .insert([
+              {
+                conversation_id: conversationId,
+                role: 'assistant',
+                content: assistantContent,
+              },
+            ])
+            .select()
+            .single()
+            .abortSignal(querySignal)
+        )
 
       if (assistantError) throw assistantError
 
-      if (!controller.signal.aborted && !res.destroyed) {
-        res.status(201).json(assistantMessage)
+      // A cancellation that raced with persistence must not leave a partial
+      // assistant answer stored as a completed response. Scope the delete to
+      // this conversation and never fail the request because cleanup failed.
+      if (controller.signal.aborted || res.destroyed) {
+        if (assistantMessage?.id) {
+          try {
+            // Cleanup is best-effort: it must not share the (likely expired)
+            // request budget or the cancelled client signal, but it still
+            // gets its own per-operation timeout.
+            const { error: deleteError } = await runBoundedQuery(
+              null,
+              null,
+              (querySignal) =>
+                supabase
+                  .from('messages')
+                  .delete()
+                  .eq('id', assistantMessage.id)
+                  .eq('conversation_id', conversationId)
+                  .abortSignal(querySignal)
+            )
+
+            if (deleteError) {
+              console.error(
+                'Failed to remove assistant message after cancellation:',
+                deleteError
+              )
+            }
+          } catch (cleanupError) {
+            console.error(
+              'Failed to remove assistant message after cancellation:',
+              cleanupError
+            )
+          }
+        }
+        return
       }
+
+      res.status(201).json(assistantMessage)
     } catch (error) {
       sendRouteError(res, error, 'Chat route error')
     } finally {

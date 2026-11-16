@@ -61,6 +61,18 @@ The app supports normal chat, structured reasoning conversations, web-backed Dee
 - Supabase Auth
 - Row Level Security (RLS)
 
+## Architecture
+
+Lumen AI is a three-tier application:
+
+- **Frontend (React 18 + Vite):** A single-page app using React Router for navigation, Supabase JavaScript Client for email/password authentication, and Axios for all backend API calls. The UI renders markdown chat, a conversation sidebar, and mode-specific empty states. When relevant, weather information is included in ordinary assistant chat responses rather than a separate permanent weather section or selector.
+- **Backend (Node.js + Express):** A REST API that verifies Supabase JWTs, enforces ownership and rate limits, persists conversations/messages through Supabase, fetches weather from Open-Meteo, searches the web through SearXNG for Deep Research, and calls a local Ollama instance running Granite `granite4.1:3b` for inference.
+- **Supporting services:**
+  - **Ollama** — local model runtime; no paid external chatbot inference API key is required.
+  - **SearXNG** — self-hosted metasearch engine, run with Docker Compose. Its compose stack also runs **Valkey** (a Redis-compatible cache) and requires **Docker Desktop/Engine**.
+  - **Open-Meteo** — free weather/geocoding API, no key required.
+  - **Supabase** — hosted PostgreSQL + Auth.
+
 ## Project Structure
 
 ```text
@@ -94,6 +106,7 @@ chatbot-app/
 │   │   │   ├── supabase.js
 │   │   │   └── weatherService.js
 │   │   ├── utils/
+│   │   │   ├── deadline.js
 │   │   │   ├── errors.js
 │   │   │   ├── fetch.js
 │   │   │   ├── pinnedFetch.js
@@ -105,9 +118,17 @@ chatbot-app/
 │   ├── tests/
 │   │   ├── aiService.test.js
 │   │   ├── app.test.js
+│   │   ├── chatCancellation.test.js
+│   │   ├── chatDbDeadline.test.js
+│   │   ├── chatDbDeadlineBudget.test.js
+│   │   ├── chatDeadline.test.js
+│   │   ├── configDefaults.test.js
+│   │   ├── configOverrides.test.js
+│   │   ├── deadline.test.js
 │   │   ├── fetch.test.js
 │   │   ├── pinnedFetch.test.js
 │   │   ├── researchService.test.js
+│   │   ├── timeoutCompatibility.test.js
 │   │   └── validation.test.js
 │   ├── .env.example
 │   └── package.json
@@ -174,9 +195,13 @@ SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
 
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=granite4.1:3b
-OLLAMA_TIMEOUT_MS=120000
+OLLAMA_TIMEOUT_MS=300000
 OLLAMA_MAX_RETRIES=2
 OLLAMA_RETRY_DELAY_MS=1000
+# Per-operation cap for each Supabase PostgREST call.
+SUPABASE_TIMEOUT_MS=10000
+CHAT_REQUEST_BUDGET_MS=360000
+EXPECTED_FRONTEND_TIMEOUT_MS=370000
 
 SEARXNG_BASE_URL=http://127.0.0.1:8080
 SEARXNG_TIMEOUT_MS=10000
@@ -216,7 +241,7 @@ Edit `client/.env.local`:
 VITE_SUPABASE_URL=your_supabase_project_url
 VITE_SUPABASE_PUBLISHABLE_KEY=your_supabase_publishable_key
 VITE_API_URL=http://localhost:3001
-VITE_API_TIMEOUT_MS=180000
+VITE_API_TIMEOUT_MS=370000
 ```
 
 Start the frontend:
@@ -277,6 +302,16 @@ The checked-in `core-config/settings.yml.example` enables HTML and JSON formats.
 5. For weather questions, the app resolves your browser location or a city mentioned in the message and the backend fetches live Open-Meteo data.
 6. For Deep Research, ask a specific research question. The backend searches SearXNG, extracts selected public page text, generates a cited report, validates citations/links, and appends source plus verification notes.
 
+## AI Modes
+
+Each conversation runs in one of three modes:
+
+- **Normal Chat (`chat`)** — a direct question-and-answer conversation. The backend injects the current date/time and, when relevant, server-fetched weather context, then calls Ollama once (with bounded retries for transient failures).
+- **Reasoning (`reasoning`)** — a structured multi-step reasoning conversation using a dedicated system prompt. It uses the same local model and budget; it is not a guaranteed-correct chain-of-thought engine, and complex reasoning can still produce incorrect results.
+- **Deep Research (`deep-research`)** — searches SearXNG, retrieves text from selected public pages, asks the model to write a cited report, then validates citation markers and links against the retrieved sources and appends Sources and Research Verification sections.
+
+All modes run on **Granite `granite4.1:3b` served locally by Ollama**. No paid external chatbot inference API key (OpenAI, Anthropic, etc.) is required — the only external services are Supabase, Open-Meteo, and your own SearXNG instance. Because the model is small and local, expect modest reasoning depth; it is best suited to chat, summarization, and grounded research reports rather than hard mathematical or multi-step logic problems.
+
 ## API Endpoints
 
 All `/api` routes require `Authorization: Bearer <supabase_access_token>`.
@@ -307,9 +342,12 @@ Request limits are enforced for body size, message length, title length, UUID pa
 | `SUPABASE_SERVICE_ROLE_KEY` | Backend Supabase service role key | required |
 | `OLLAMA_BASE_URL` | Ollama API base URL | `http://localhost:11434` |
 | `OLLAMA_MODEL` | Ollama model name | `granite4.1:3b` |
-| `OLLAMA_TIMEOUT_MS` | Per-attempt Ollama timeout | `120000` |
+| `OLLAMA_TIMEOUT_MS` | Timeout for a single Ollama inference attempt | `300000` |
 | `OLLAMA_MAX_RETRIES` | Retries for transient Ollama failures | `2` |
-| `OLLAMA_RETRY_DELAY_MS` | Initial retry delay | `1000` |
+| `OLLAMA_RETRY_DELAY_MS` | Initial retry delay (exponential backoff) | `1000` |
+| `SUPABASE_TIMEOUT_MS` | Per-operation cap for Supabase PostgREST calls; the five regular chat-route operations also share the remaining `CHAT_REQUEST_BUDGET_MS`, while cancellation cleanup uses this cap alone | `10000` |
+| `CHAT_REQUEST_BUDGET_MS` | Overall backend budget for one chat request once the route handler starts; shared by Ollama attempts, retry delays, regular PostgREST calls, and research fetches; excludes `requireAuth` Supabase Auth verification | `360000` |
+| `EXPECTED_FRONTEND_TIMEOUT_MS` | Expected frontend Axios timeout; server refuses to start if the budget meets or exceeds it | `370000` |
 | `SEARXNG_BASE_URL` | Local SearXNG base URL | `http://127.0.0.1:8080` |
 | `SEARXNG_TIMEOUT_MS` | SearXNG request timeout | `10000` |
 | `RESEARCH_FETCH_PAGES` | Fetch page text for top sources | `true` |
@@ -329,7 +367,7 @@ Request limits are enforced for body size, message length, title length, UUID pa
 | `VITE_SUPABASE_URL` | Supabase project URL | required |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable/anon key | required |
 | `VITE_API_URL` | Backend base URL | `http://localhost:3001` |
-| `VITE_API_TIMEOUT_MS` | Axios request timeout | `180000` |
+| `VITE_API_TIMEOUT_MS` | Axios request timeout; must exceed `CHAT_REQUEST_BUDGET_MS` | `370000` |
 
 Never put `SUPABASE_SERVICE_ROLE_KEY` in frontend variables or client code.
 
@@ -381,18 +419,36 @@ The research pipeline now:
 
 Important limitation: this is evidence-aware report generation, not a guarantee of factual correctness. Search snippets and extracted page text can be incomplete, biased, or wrong. Users should independently verify high-impact claims.
 
+**Citation validation status:** live testing showed the verification pipeline working in both directions — some Deep Research responses passed citation validation with verified markers, while others correctly produced zero-citation reports when the model's citations could not be matched to retrieved sources. Citation integrity is **not** fully solved: the model can still omit citations, and verification results vary between runs. Treat the Research Verification section as a signal, not proof, and consider this an area requiring further improvement.
+
 ## Ollama Error Handling
 
 The backend provides user-friendly errors for:
 
 - Ollama not running or unreachable (`OLLAMA_UNAVAILABLE`)
 - Missing model (`OLLAMA_MODEL_NOT_FOUND`, includes `ollama pull` guidance)
-- Timeouts (`OLLAMA_TIMEOUT`)
+- Timeouts (`OLLAMA_TIMEOUT` for a single attempt, `CHAT_REQUEST_BUDGET_EXCEEDED` when the overall request budget expires, `SUPABASE_OPERATION_TIMEOUT` when a single database operation hits its own cap)
 - Empty/invalid responses (`OLLAMA_EMPTY_RESPONSE`, `OLLAMA_INVALID_RESPONSE`)
 - Rate limiting and temporary upstream failures with bounded retries
 - Client cancellation through `AbortController`
 
 Tune `OLLAMA_TIMEOUT_MS`, `OLLAMA_MAX_RETRIES`, and `OLLAMA_RETRY_DELAY_MS` for your hardware.
+
+### Request deadline and retry budget
+
+`requireAuth` runs before the chat-route handler creates the request deadline, so Supabase Auth verification is not covered by `CHAT_REQUEST_BUDGET_MS`.
+
+Four separate timeouts apply to a chat request:
+
+- `OLLAMA_TIMEOUT_MS` limits **one** Ollama inference attempt (default 300s).
+- `SUPABASE_TIMEOUT_MS` caps **each individual** Supabase PostgREST call (default 10s). Five regular chat-route operations — the ownership check, user-message insert, title update, history fetch, and assistant-message insert — use the smaller of this cap and the remaining `CHAT_REQUEST_BUDGET_MS` and inherit client cancellation. When only this per-operation cap fires while the request budget remains, the request fails with `SUPABASE_OPERATION_TIMEOUT` (HTTP 504) — it is **not** reported as budget exhaustion, and no subsequent regular database operations run.
+- The cancellation-cleanup `DELETE` is a sixth chat-route database operation, but it intentionally does **not** share the cancelled request signal or the overall deadline. It receives its own `SUPABASE_TIMEOUT_MS` cap so best-effort cleanup can finish after cancellation even when the request budget has expired or the client connection is gone. Cleanup is scoped to the assistant message ID and conversation ID, errors are logged rather than thrown, and a cleanup failure cannot change the cancelled response.
+- `CHAT_REQUEST_BUDGET_MS` is the **overall** backend budget for one chat request (default 360s), measured on a monotonic clock. The clock starts inside the route handler after `requireAuth` and route middleware, and every normal route stage shares it — Ollama attempts, retry delays, the five regular PostgREST operations, the SearXNG query, webpage retrieval, and response-body consumption. Each bounded operation only gets the remaining budget (capped at its own timeout), and when the budget itself expires the request fails with `CHAT_REQUEST_BUDGET_EXCEEDED` (HTTP 504).
+- `VITE_API_TIMEOUT_MS` is the **frontend** Axios timeout (default 370s). It intentionally exceeds the backend budget by a small transport buffer so the server always responds before the client abandons the request. `EXPECTED_FRONTEND_TIMEOUT_MS` tells the backend which frontend timeout to expect; `assertServerConfig` refuses to start when `CHAT_REQUEST_BUDGET_MS >= EXPECTED_FRONTEND_TIMEOUT_MS`, so an override cannot silently invert the ordering. **The frontend and backend timeout configuration must remain compatible**: if you raise `CHAT_REQUEST_BUDGET_MS`, raise `VITE_API_TIMEOUT_MS` and `EXPECTED_FRONTEND_TIMEOUT_MS` to match, or the server will refuse to start.
+
+**Retry behaviour:** Ollama inference retries only transient failures (connection errors, 5xx, rate limits) with exponential backoff starting at `OLLAMA_RETRY_DELAY_MS`. Retry delays are capped by the remaining request budget, so retries can never extend a request past `CHAT_REQUEST_BUDGET_MS`, and no retry resets the shared deadline.
+
+**Cancellation:** when a user cancels (Stop Generation), the backend aborts the in-flight fetch and body reader, stops further retries, propagates the abort into in-flight regular PostgREST calls, closes any pinned dispatcher, and does not send a completed assistant response. If cancellation races with the assistant-message insert, the route attempts a best-effort `DELETE` scoped to that assistant message ID and conversation ID; cleanup errors are logged, not thrown. Because cancellation can still race with the database commit, this cleanup is not a guarantee: a cancelled request can occasionally leave an assistant-message row. A client abort is never classified as a timeout and is never retried.
 
 ## Local Model Limitations
 
@@ -404,7 +460,21 @@ Tune `OLLAMA_TIMEOUT_MS`, `OLLAMA_MAX_RETRIES`, and `OLLAMA_RETRY_DELAY_MS` for 
 - Weather depends on Open-Meteo availability and the accuracy of browser geolocation/city search.
 - Rate limits are per-process memory; restart resets counters.
 
+## Hardware Requirements and Limitations
+
+The implementation was developed and live-tested on:
+
+- **CPU:** Intel Core i5-1135G7
+- **RAM:** 8 GB
+- **OS:** Windows 11
+- **Container runtime:** WSL 2 + Docker Desktop (for SearXNG/Valkey)
+- **Model runtime:** Local Ollama serving Granite `granite4.1:3b`
+
+This is a modest configuration: Ollama inference, the backend, the frontend dev server, and Docker all share the same 8 GB of RAM, so performance depends heavily on available RAM and CPU resources. Expect slower responses — and more frequent `CHAT_REQUEST_BUDGET_EXCEEDED`/`OLLAMA_TIMEOUT` results on long prompts — on weaker hardware or when other applications are running. Closing unused applications, reducing `MAX_MESSAGE_LENGTH` in practice (shorter prompts), or increasing `CHAT_REQUEST_BUDGET_MS`/`VITE_API_TIMEOUT_MS`/`EXPECTED_FRONTEND_TIMEOUT_MS` together can help, at the cost of longer worst-case waits. More RAM or a GPU-backed Ollama install significantly improves latency.
+
 ## Testing
+
+Test evidence below is separated into automated verification, local live smoke testing, previously tested integrations, and outstanding production checks.
 
 ### Backend
 
@@ -413,11 +483,11 @@ cd server
 npm test
 ```
 
-Covers validation, research normalization/citation/link checks, Ollama retry/error/cancellation behavior, fetch timeouts and parent cancellation, DNS rebinding and IP address classification (`pinnedFetch.test.js`), redirect rejection, API health/auth/404 behavior, and input validation.
+Covers validation, research normalization/citation/link checks, Ollama retry/error/cancellation behavior, fetch timeouts and parent cancellation, DNS rebinding and IP address classification (`pinnedFetch.test.js`), redirect rejection, API health/auth/404 behavior, Supabase per-operation timeouts vs. shared request-budget expiry (`chatDbDeadline.test.js`, `chatDbDeadlineBudget.test.js`), and input validation.
 
-Verified results: **34/34 backend tests pass** (`node --test`), **7/7 frontend tests pass** (`vitest run`), the frontend production build passes (`npm run build`), `docker compose config` validation for `infra/searxng` passes, and `npm audit` reports 0 vulnerabilities for both `server` and `client`.
+Verified results (automated, mocked network/service boundaries): **61/61 backend tests pass** (`node --test`). `docker compose config` validation for `infra/searxng` passes.
 
-These are automated unit/regression tests with mocked network and service boundaries. They do **not** verify live integrations — real Supabase auth/PostgreSQL/RLS, real Ollama inference, and a real SearXNG instance must be validated separately using the manual checklist below.
+These are automated unit/regression tests. They do **not** by themselves verify live integrations; live smoke results and outstanding checks are reported separately below.
 
 ### Frontend
 
@@ -427,11 +497,33 @@ npm test
 npm run build
 ```
 
-Verified locally: 7/7 frontend tests pass and the production build succeeds.
+Verified locally by the automated suite: **9/9 frontend tests pass** (`vitest run`) and the production build (`npm run build`) succeeds. Vite emits a chunk-size warning for `SyntaxHighlighterBlock` — approximately **625.52 KB minified / 223.49 KB gzipped** — because syntax highlighting is intentionally lazy-loaded; it does not block the build.
+
+### Local live smoke testing
+
+The latest local live smoke session confirmed these chat flows against the real local stack:
+
+- **Normal Chat:** successful smoke test — login, message send, and non-streamed assistant response.
+- **Reasoning:** successful smoke test — structured reasoning-mode response.
+- **Deep Research:** successful research response, followed by a citation retest. Citation validation remains inconsistent (see the Deep Research Reliability section).
+
+These results verify only the named smoke flows. They do not mean that every Supabase RLS, weather, deployment, or integration scenario was exercised in that session.
+
+### Previously tested integrations
+
+Earlier manual validation exercised live Supabase authentication/PostgreSQL, Open-Meteo weather lookups, SearXNG-backed Deep Research, and local Ollama inference outside the latest smoke-test summary. Treat those as previously tested integrations rather than latest-session results; individual scenarios such as RLS enforcement and weather behavior still need the checks below when validating a deployment.
+
+### Known limitations and unverified areas
+
+- Deep Research citation validation is still inconsistent — both verified-citation and zero-citation outcomes have been observed.
+- Complex reasoning can produce incorrect results; Granite `granite4.1:3b` is a small local model.
+- Earlier testing sessions experienced repeated request timeouts before the shared-deadline work; long Deep Research runs remain the most timeout-prone path.
+- **Live production deployment has not been verified.**
+- **GitHub Actions remote execution has not been confirmed** — the workflow file exists, but a green remote run has not been observed.
 
 ### Manual production validation checklist
 
-Passing the automated tests above does **not** verify live integrations. The following still require separate verification against real services:
+Passing the automated and local smoke tests above does **not** verify a production deployment. The following still require separate verification for the target environment:
 
 - Live Supabase authentication, PostgreSQL, and RLS policies.
 - Real Ollama inference quality and performance on your hardware.
@@ -446,7 +538,7 @@ Passing the automated tests above does **not** verify live integrations. The fol
 - [ ] Create a reasoning conversation and receive a structured response.
 - [ ] Start SearXNG and create a Deep Research conversation; verify citations, Sources, and Research Verification sections.
 - [ ] Ask a weather question with and without a city; verify server-side weather context works.
-- [ ] Stop an in-flight response and confirm cancellation does not save a partial assistant message.
+- [ ] Stop an in-flight response and confirm the client receives no completed assistant response; separately verify the best-effort assistant-message cleanup behavior.
 - [ ] Stop Ollama and confirm a clear `OLLAMA_UNAVAILABLE` error; remove the model and confirm `OLLAMA_MODEL_NOT_FOUND`.
 - [ ] Confirm unauthenticated API requests return `401` and cross-user conversation access returns `404`.
 - [ ] Run `npm test` in `server` and `client`, and `npm run build` in `client`.
@@ -469,9 +561,10 @@ Workflow file: `.github/workflows/ci.yml`.
 
 ### Ollama errors
 - Run `ollama list` and confirm `OLLAMA_MODEL` is installed.
-- Run `ollama pull granite4.1:3b` if missing.
-- Confirm `OLLAMA_BASE_URL` points to the Ollama API, usually `http://localhost:11434`.
-- Increase `OLLAMA_TIMEOUT_MS` for slower hardware.
+- Run `ollama pull granite4.1:3b` if missing (`OLLAMA_MODEL_NOT_FOUND`).
+- Confirm `OLLAMA_BASE_URL` points to the Ollama API, usually `http://localhost:11434` (`OLLAMA_UNAVAILABLE` means Ollama is not running or unreachable).
+- Increase `OLLAMA_TIMEOUT_MS` for slower hardware, and `CHAT_REQUEST_BUDGET_MS` for long Deep Research runs — but keep `CHAT_REQUEST_BUDGET_MS < EXPECTED_FRONTEND_TIMEOUT_MS = VITE_API_TIMEOUT_MS` or the server refuses to start.
+- `SUPABASE_OPERATION_TIMEOUT` means a single database call exceeded `SUPABASE_TIMEOUT_MS`; `CHAT_REQUEST_BUDGET_EXCEEDED` means the whole request ran out of `CHAT_REQUEST_BUDGET_MS`. Both return HTTP 504 — check the `code` field to tell them apart.
 
 ### Deep Research unavailable
 - Start SearXNG: `docker compose -f infra/searxng/docker-compose.yml up -d`.

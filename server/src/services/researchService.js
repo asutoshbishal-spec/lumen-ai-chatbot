@@ -3,6 +3,11 @@ import { config } from '../config.js'
 import { isAbortError } from '../utils/errors.js'
 import { fetchWithTimeout } from '../utils/fetch.js'
 import { fetchPublicHttpUrl } from '../utils/pinnedFetch.js'
+import {
+  RequestDeadlineError,
+  isDeadlineError,
+  timeoutWithinDeadline,
+} from '../utils/deadline.js'
 
 dotenv.config()
 
@@ -140,11 +145,11 @@ const extractPageContent = (html) => {
   }
 }
 
-const fetchSourcePage = async (source, { signal } = {}) => {
+const fetchSourcePage = async (source, { signal, deadline } = {}) => {
   try {
    const response = await fetchPublicHttpUrl(source.url, {
   signal,
-  timeoutMs: config.researchPageTimeoutMs,
+  timeoutMs: timeoutWithinDeadline(deadline, config.researchPageTimeoutMs),
   redirect: 'manual',
   headers: {
     Accept: 'text/html,application/xhtml+xml',
@@ -205,7 +210,7 @@ if (response.status >= 300 && response.status < 400) {
       contentFetchedAt: new Date().toISOString(),
     }
   } catch (error) {
-    if (isAbortError(error) || signal?.aborted) {
+    if (isAbortError(error) || signal?.aborted || isDeadlineError(error)) {
       throw error
     }
 
@@ -249,7 +254,7 @@ const buildSource = (item, id) => {
 
 export const searchWeb = async (
   query,
-  { signal, limit = DEFAULT_LIMIT } = {}
+  { signal, limit = DEFAULT_LIMIT, deadline } = {}
 ) => {
   if (typeof query !== 'string' || !query.trim()) {
     throw new Error('A valid research query is required.')
@@ -278,7 +283,7 @@ export const searchWeb = async (
 
     const response = await fetchWithTimeout(searchUrl, {
       signal,
-      timeoutMs: config.searxngTimeoutMs,
+      timeoutMs: timeoutWithinDeadline(deadline, config.searxngTimeoutMs),
       headers: { Accept: 'application/json' },
     })
 
@@ -317,15 +322,25 @@ export const searchWeb = async (
       results.push(source)
     }
 
+    // The shared request deadline bounds the whole research stage: page
+    // fetches get only the remaining budget and expiry fails the request.
+    if (deadline?.expired()) {
+      throw new RequestDeadlineError(deadline.budgetMs)
+    }
+
     if (config.researchFetchPages && config.researchPageFetchLimit > 0) {
       const pagesToFetch = results.slice(0, config.researchPageFetchLimit)
       const fetchedPages = await Promise.all(
-        pagesToFetch.map((source) => fetchSourcePage(source, { signal }))
+        pagesToFetch.map((source) => fetchSourcePage(source, { signal, deadline }))
       )
 
       fetchedPages.forEach((source, index) => {
         results[index] = source
       })
+    }
+
+    if (deadline?.expired()) {
+      throw new RequestDeadlineError(deadline.budgetMs)
     }
 
     return {
@@ -336,7 +351,7 @@ export const searchWeb = async (
       fetchedAt: new Date().toISOString(),
     }
   } catch (error) {
-    if (isAbortError(error) || signal?.aborted) {
+    if (isAbortError(error) || signal?.aborted || isDeadlineError(error)) {
       throw error
     }
 
